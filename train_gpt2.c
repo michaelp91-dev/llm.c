@@ -957,21 +957,29 @@ void GPT2_BuildFromCheckpoint(GPT2* poModel, const char* strCheckpointPath)
     poModel->m_fMeanLoss = -1.0f; // -1.0f will designate no loss
 }
 
-// write a freshly (randomly) initialized GPT-2 124M model to a checkpoint file,
+// write a freshly (randomly) initialized GPT-2 model with nLayers layers and nChannels channels
+// (12 and 768 give GPT-2 124M) to a checkpoint file,
 // in the same v3 format that GPT2_BuildFromCheckpoint() reads and train_gpt2.py writes.
 // the init follows gpt_build_from_descriptor() in train_gpt2.cu (GPT-2 / PyTorch schema):
 // weights ~N(0, 0.02), biases 0, layernorm weights 1, and the two projections back into
 // the residual stream (attprojw, fcprojw) ~N(0, 0.02/sqrt(2*L)). seed 42, same draw order.
-void GPT2_CreateFreshCheckpoint(const char* strCheckpointPath)
+void GPT2_CreateFreshCheckpoint(const char* strCheckpointPath,
+                                int nLayers,
+                                int nChannels)
 {
-    // GPT-2 124M hyperparameters (the "d12" model in train_gpt2.cu)
+    // GPT-2 hyperparameters. head size is fixed at 64 like GPT-2, so heads = channels / 64
+    if (nLayers <= 0 || nChannels <= 0 || nChannels % 64 != 0)
+    {
+        printf("Error: layers must be > 0 and channels must be > 0 and divisible by 64 (got layers=%d, channels=%d)\n", nLayers, nChannels);
+        exit(1);
+    }
     GPT2_Config oConfig;
     oConfig.m_nMaxSeqLen = 1024;
     oConfig.m_nVocabSize = 50257;
     oConfig.m_nPaddedVocabSize = 50304; // padded to a multiple of 128, same as gpt2_124M.bin
-    oConfig.m_nNumLayers = 12;
-    oConfig.m_nNumHeads = 12;
-    oConfig.m_nChannels = 768;
+    oConfig.m_nNumLayers = nLayers;
+    oConfig.m_nNumHeads = nChannels / 64;
+    oConfig.m_nChannels = nChannels;
 
     // sizes of all the parameter tensors, in the order they are stored in the file
     size_t anParamSizes[c_nNumParameterTensors];
@@ -981,6 +989,8 @@ void GPT2_CreateFreshCheckpoint(const char* strCheckpointPath)
     {
         nNumParameters += anParamSizes[i];
     }
+    printf("Fresh model: layers=%d channels=%d heads=%d num_parameters=%zu\n",
+           oConfig.m_nNumLayers, oConfig.m_nChannels, oConfig.m_nNumHeads, nNumParameters);
 
     // all parameters start at zero (this covers the biases and the padded rows of wte)
     float* pfParamsMemory = (float*)mallocCheck(nNumParameters * sizeof(float));
@@ -1418,25 +1428,62 @@ int main(int nArgc,
 {
 
     // pick the starting model: --model=gpt2 (default) loads the pretrained gpt2_124M.bin,
-    // --model=fresh writes a randomly initialized GPT-2 124M to gpt2_124M_fresh.bin and starts from that
+    // --model=fresh writes a randomly initialized GPT-2 to gpt2_L{layers}_C{channels}_fresh.bin
+    // and starts from that. --layers and --channels (default 12 and 768 = 124M) only apply to fresh
     const char* strModelPath = "gpt2_124M.bin";
+    int bFresh = 0;
+    int bSizeGiven = 0;
+    int nLayers = 12;
+    int nChannels = 768;
     for (int i = 1; i < nArgc; i++)
     {
+        char* strEnd = NULL;
         if (strcmp(astrArgv[i], "--model=gpt2") == 0)
         {
-            strModelPath = "gpt2_124M.bin";
+            bFresh = 0;
         }
         else if (strcmp(astrArgv[i], "--model=fresh") == 0)
         {
-            strModelPath = "gpt2_124M_fresh.bin";
-            GPT2_CreateFreshCheckpoint(strModelPath);
+            bFresh = 1;
+        }
+        else if (strncmp(astrArgv[i], "--layers=", 9) == 0)
+        {
+            nLayers = (int)strtol(astrArgv[i] + 9, &strEnd, 10);
+            if (strEnd == astrArgv[i] + 9 || *strEnd != '\0' || nLayers <= 0)
+            {
+                printf("Error: --layers must be a whole number > 0 (got %s)\n", astrArgv[i] + 9);
+                exit(1);
+            }
+            bSizeGiven = 1;
+        }
+        else if (strncmp(astrArgv[i], "--channels=", 11) == 0)
+        {
+            nChannels = (int)strtol(astrArgv[i] + 11, &strEnd, 10);
+            if (strEnd == astrArgv[i] + 11 || *strEnd != '\0' || nChannels <= 0 || nChannels % 64 != 0)
+            {
+                printf("Error: --channels must be a whole number > 0 and divisible by 64 (got %s)\n", astrArgv[i] + 11);
+                exit(1);
+            }
+            bSizeGiven = 1;
         }
         else
         {
             printf("Unknown argument: %s\n", astrArgv[i]);
-            printf("Usage: %s [--model=gpt2|--model=fresh]\n", astrArgv[0]);
+            printf("Usage: %s [--model=gpt2|--model=fresh] [--layers=L] [--channels=C]\n", astrArgv[0]);
             exit(1);
         }
+    }
+    if (bSizeGiven && !bFresh)
+    {
+        printf("Error: --layers and --channels only apply with --model=fresh\n");
+        exit(1);
+    }
+    char strFreshPath[64];
+    if (bFresh)
+    {
+        snprintf(strFreshPath, sizeof(strFreshPath), "gpt2_L%d_C%d_fresh.bin", nLayers, nChannels);
+        GPT2_CreateFreshCheckpoint(strFreshPath, nLayers, nChannels);
+        strModelPath = strFreshPath;
     }
 
     // build the GPT-2 model from a checkpoint
