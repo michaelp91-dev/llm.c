@@ -6,6 +6,10 @@ This version is the clean, minimal, reference. As such:
 - it does not use any processor-specific instructions, intrinsics and such.
 - it _does_ use a few OpenMP pragmas because this is a large speedup at very low cost
 There will be other versions of this code that specialize it and make it fast.
+
+LiteOrbit restyle: names follow the LiteOrbit CODING_NOTES (PicoGK conventions,
+adapted for C). The math and the order of operations are unchanged from
+karpathy/llm.c commit f1e2ace651495b74ae22d45d1723443fd00ecd3a. See NOTES.md.
 */
 
 #include <stdio.h>
@@ -32,245 +36,334 @@ There will be other versions of this code that specialize it and make it fast.
 // all the individual layers' forward and backward passes
 // B = batch_size, T = sequence_length, C = channels, V = vocab_size
 
-void encoder_forward(float* out,
-                   int* inp, float* wte, float* wpe,
-                   int B, int T, int C) {
+void Encoder_Forward(float* pfOut,
+                     int* pnInp,
+                     float* pfWte,
+                     float* pfWpe,
+                     int B,
+                     int T,
+                     int C)
+{
     // out is (B,T,C). At each position (b,t), a C-dimensional vector summarizing token & position
     // inp is (B,T) of integers, holding the token ids at each (b,t) position
     // wte is (V,C) of token embeddings, short for "weight token embeddings"
     // wpe is (maxT,C) of position embeddings, short for "weight positional embedding"
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
             // seek to the output position in out[b,t,:]
-            float* out_bt = out + b * T * C + t * C;
+            float* pfOutBt = pfOut + b * T * C + t * C;
             // get the index of the token at inp[b, t]
-            int ix = inp[b * T + t];
+            int nIx = pnInp[b * T + t];
             // seek to the position in wte corresponding to the token
-            float* wte_ix = wte + ix * C;
+            float* pfWteIx = pfWte + nIx * C;
             // seek to the position in wpe corresponding to the position
-            float* wpe_t = wpe + t * C;
+            float* pfWpeT = pfWpe + t * C;
             // add the two vectors and store the result in out[b,t,:]
-            for (int i = 0; i < C; i++) {
-                out_bt[i] = wte_ix[i] + wpe_t[i];
+            for (int i = 0; i < C; i++)
+            {
+                pfOutBt[i] = pfWteIx[i] + pfWpeT[i];
             }
         }
     }
 }
 
-void encoder_backward(float* dwte, float* dwpe,
-                      float* dout, int* inp,
-                      int B, int T, int C) {
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            float* dout_bt = dout + b * T * C + t * C;
-            int ix = inp[b * T + t];
-            float* dwte_ix = dwte + ix * C;
-            float* dwpe_t = dwpe + t * C;
-            for (int i = 0; i < C; i++) {
-                float d = dout_bt[i];
-                dwte_ix[i] += d;
-                dwpe_t[i] += d;
+void Encoder_Backward(float* pfDWte,
+                      float* pfDWpe,
+                      float* pfDOut,
+                      int* pnInp,
+                      int B,
+                      int T,
+                      int C)
+{
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            float* pfDOutBt = pfDOut + b * T * C + t * C;
+            int nIx = pnInp[b * T + t];
+            float* pfDWteIx = pfDWte + nIx * C;
+            float* pfDWpeT = pfDWpe + t * C;
+            for (int i = 0; i < C; i++)
+            {
+                float fD = pfDOutBt[i];
+                pfDWteIx[i] += fD;
+                pfDWpeT[i] += fD;
             }
         }
     }
 }
 
-void layernorm_forward(float* out, float* mean, float* rstd,
-                       float* inp, float* weight, float* bias,
-                       int B, int T, int C) {
+void LayerNorm_Forward(float* pfOut,
+                       float* pfMean,
+                       float* pfRstd,
+                       float* pfInp,
+                       float* pfWeight,
+                       float* pfBias,
+                       int B,
+                       int T,
+                       int C)
+{
     // reference: https://pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html
     // both inp and out are (B,T,C) of the activations
     // mean and rstd are (B,T) buffers, to be used later in backward pass
     // at each position (b,t) of the input, the C-dimensional vector
     // of activations gets normalized, then scaled and shifted
-    float eps = 1e-5f;
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
+    float fEps = 1e-5f;
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
             // seek to the input position inp[b,t,:]
-            float* x = inp + b * T * C + t * C;
+            float* pfX = pfInp + b * T * C + t * C;
             // calculate the mean
-            float m = 0.0f;
-            for (int i = 0; i < C; i++) {
-                m += x[i];
+            float fM = 0.0f;
+            for (int i = 0; i < C; i++)
+            {
+                fM += pfX[i];
             }
-            m = m/C;
+            fM = fM / C;
             // calculate the variance (without any bias correction)
-            float v = 0.0f;
-            for (int i = 0; i < C; i++) {
-                float xshift = x[i] - m;
-                v += xshift * xshift;
+            float fV = 0.0f;
+            for (int i = 0; i < C; i++)
+            {
+                float fXShift = pfX[i] - fM;
+                fV += fXShift * fXShift;
             }
-            v = v/C;
+            fV = fV / C;
             // calculate the rstd (reciprocal standard deviation)
-            float s = 1.0f / sqrtf(v + eps);
+            float fS = 1.0f / sqrtf(fV + fEps);
             // seek to the output position in out[b,t,:]
-            float* out_bt = out + b * T * C + t * C;
-            for (int i = 0; i < C; i++) {
-                float n = (s * (x[i] - m)); // normalize
-                float o = n * weight[i] + bias[i]; // scale and shift
-                out_bt[i] = o; // write
+            float* pfOutBt = pfOut + b * T * C + t * C;
+            for (int i = 0; i < C; i++)
+            {
+                float fN = (fS * (pfX[i] - fM)); // normalize
+                float fO = fN * pfWeight[i] + pfBias[i]; // scale and shift
+                pfOutBt[i] = fO; // write
             }
             // cache the mean and rstd for the backward pass later
-            mean[b * T + t] = m;
-            rstd[b * T + t] = s;
+            pfMean[b * T + t] = fM;
+            pfRstd[b * T + t] = fS;
         }
     }
 }
 
-void layernorm_backward(float* dinp, float* dweight, float* dbias,
-                        float* dout, float* inp, float* weight, float* mean, float* rstd,
-                        int B, int T, int C) {
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            float* dout_bt = dout + b * T * C + t * C;
-            float* inp_bt = inp + b * T * C + t * C;
-            float* dinp_bt = dinp + b * T * C + t * C;
-            float mean_bt = mean[b * T + t];
-            float rstd_bt = rstd[b * T + t];
+void LayerNorm_Backward(float* pfDInp,
+                        float* pfDWeight,
+                        float* pfDBias,
+                        float* pfDOut,
+                        float* pfInp,
+                        float* pfWeight,
+                        float* pfMean,
+                        float* pfRstd,
+                        int B,
+                        int T,
+                        int C)
+{
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            float* pfDOutBt = pfDOut + b * T * C + t * C;
+            float* pfInpBt = pfInp + b * T * C + t * C;
+            float* pfDInpBt = pfDInp + b * T * C + t * C;
+            float fMeanBt = pfMean[b * T + t];
+            float fRstdBt = pfRstd[b * T + t];
 
             // first: two reduce operations
-            float dnorm_mean = 0.0f;
-            float dnorm_norm_mean = 0.0f;
-            for (int i = 0; i < C; i++) {
-                float norm_bti = (inp_bt[i] - mean_bt) * rstd_bt;
-                float dnorm_i = weight[i] * dout_bt[i];
-                dnorm_mean += dnorm_i;
-                dnorm_norm_mean += dnorm_i * norm_bti;
+            float fDNormMean = 0.0f;
+            float fDNormNormMean = 0.0f;
+            for (int i = 0; i < C; i++)
+            {
+                float fNormBti = (pfInpBt[i] - fMeanBt) * fRstdBt;
+                float fDNormI = pfWeight[i] * pfDOutBt[i];
+                fDNormMean += fDNormI;
+                fDNormNormMean += fDNormI * fNormBti;
             }
-            dnorm_mean = dnorm_mean / C;
-            dnorm_norm_mean = dnorm_norm_mean / C;
+            fDNormMean = fDNormMean / C;
+            fDNormNormMean = fDNormNormMean / C;
 
             // now iterate again and accumulate all the gradients
-            for (int i = 0; i < C; i++) {
-                float norm_bti = (inp_bt[i] - mean_bt) * rstd_bt;
-                float dnorm_i = weight[i] * dout_bt[i];
+            for (int i = 0; i < C; i++)
+            {
+                float fNormBti = (pfInpBt[i] - fMeanBt) * fRstdBt;
+                float fDNormI = pfWeight[i] * pfDOutBt[i];
                 // gradient contribution to bias
-                dbias[i] += dout_bt[i];
+                pfDBias[i] += pfDOutBt[i];
                 // gradient contribution to weight
-                dweight[i] += norm_bti * dout_bt[i];
+                pfDWeight[i] += fNormBti * pfDOutBt[i];
                 // gradient contribution to input
-                float dval = 0.0f;
-                dval += dnorm_i; // term 1
-                dval -= dnorm_mean; // term 2
-                dval -= norm_bti * dnorm_norm_mean; // term 3
-                dval *= rstd_bt; // final scale
-                dinp_bt[i] += dval;
+                float fDVal = 0.0f;
+                fDVal += fDNormI; // term 1
+                fDVal -= fDNormMean; // term 2
+                fDVal -= fNormBti * fDNormNormMean; // term 3
+                fDVal *= fRstdBt; // final scale
+                pfDInpBt[i] += fDVal;
             }
         }
     }
 }
 
-void matmul_forward_naive(float* out,
-                         const float* inp, const float* weight, const float* bias,
-                         int B, int T, int C, int OC) {
-    // the most naive implementation of matrix multiplication
-    // this serves as an algorithmic reference, and as a fallback for
-    // unfriendly input shapes inside matmul_forward(), below.
-    #pragma omp parallel for collapse(2)
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
+void Matmul_ForwardNaive(float* pfOut,
+                         const float* pfInp,
+                         const float* pfWeight,
+                         const float* pfBias,
+                         int B,
+                         int T,
+                         int C,
+                         int OC)
+{
+// the most naive implementation of matrix multiplication
+// this serves as an algorithmic reference, and as a fallback for
+// unfriendly input shapes inside Matmul_Forward(), below.
+#pragma omp parallel for collapse(2)
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
             int bt = b * T + t;
-            for (int o = 0; o < OC; o++) {
-                float val = (bias != NULL) ? bias[o] : 0.0f;
-                for (int i = 0; i < C; i++) {
-                    val += inp[bt * C + i] * weight[o*C + i];
+            for (int o = 0; o < OC; o++)
+            {
+                float fVal = (pfBias != NULL) ? pfBias[o] : 0.0f;
+                for (int i = 0; i < C; i++)
+                {
+                    fVal += pfInp[bt * C + i] * pfWeight[o * C + i];
                 }
-                out[bt * OC + o] = val;
+                pfOut[bt * OC + o] = fVal;
             }
         }
     }
 }
 
-void matmul_forward(float* out,
-                    const float* inp, const float* weight, const float* bias,
-                    int B, int T, int C, int OC) {
-    // most of the running time is spent here and in matmul_backward
+void Matmul_Forward(float* pfOut,
+                    const float* pfInp,
+                    const float* pfWeight,
+                    const float* pfBias,
+                    int B,
+                    int T,
+                    int C,
+                    int OC)
+{
+    // most of the running time is spent here and in Matmul_Backward
     // therefore, the implementation below is very mildly optimized
-    // this function is otherwise identical to that of matmul_forward_naive()
+    // this function is otherwise identical to that of Matmul_ForwardNaive()
     // OC is short for "output channels"
     // inp is (B,T,C), weight is (OC, C), bias is (OC)
     // out will be (B,T,OC)
 
     // make sure the tiled loop will be correct or fallback to naive version
-    const int LOOP_UNROLL = 8;
-    if (B*T % LOOP_UNROLL != 0) {
-        matmul_forward_naive(out, inp, weight, bias, B, T, C, OC);
+    const int nLoopUnroll = 8;
+    if (B * T % nLoopUnroll != 0)
+    {
+        Matmul_ForwardNaive(pfOut, pfInp, pfWeight, pfBias, B, T, C, OC);
         return;
     }
 
-    // collapse the B and T loops into one and turn it into a strided loop.
-    // then we can tile the inner loop, and reuse the loaded weight LOOP_UNROLL many times
-    #pragma omp parallel for
-    for (int obt = 0; obt < B * T; obt += LOOP_UNROLL) {
-        for (int o = 0; o < OC; o++) {
-            // we'll keep LOOP_UNROLL many results in registers
-            float result[LOOP_UNROLL];
+// collapse the B and T loops into one and turn it into a strided loop.
+// then we can tile the inner loop, and reuse the loaded weight nLoopUnroll many times
+#pragma omp parallel for
+    for (int obt = 0; obt < B * T; obt += nLoopUnroll)
+    {
+        for (int o = 0; o < OC; o++)
+        {
+            // we'll keep nLoopUnroll many results in registers
+            float afResult[nLoopUnroll];
             // initialize the bias, if it exists
-            for (int ibt = 0; ibt < LOOP_UNROLL; ibt++) {
-                result[ibt] = (bias != NULL) ? bias[o] : 0.0f;
+            for (int ibt = 0; ibt < nLoopUnroll; ibt++)
+            {
+                afResult[ibt] = (pfBias != NULL) ? pfBias[o] : 0.0f;
             }
-            // inner loops. Because we do LOOP_UNROLL steps of inner bt, we can cache
+            // inner loops. Because we do nLoopUnroll steps of inner bt, we can cache
             // the value of weight[i + o * C] and reuse it.
             // we compile with -Ofast, so the compiler will turn the inner loop into FMAs
-            for (int i = 0; i < C; i++) {
-                float w = weight[i + o * C];
-                for (int ibt = 0; ibt < LOOP_UNROLL; ibt++) {
+            for (int i = 0; i < C; i++)
+            {
+                float fW = pfWeight[i + o * C];
+                for (int ibt = 0; ibt < nLoopUnroll; ibt++)
+                {
                     int bt = obt + ibt;
-                    result[ibt] += inp[bt * C + i] * w;
+                    afResult[ibt] += pfInp[bt * C + i] * fW;
                 }
             }
             // write back results to main memory
-            for (int ibt = 0; ibt < LOOP_UNROLL; ibt++) {
+            for (int ibt = 0; ibt < nLoopUnroll; ibt++)
+            {
                 int bt = obt + ibt;
-                out[bt * OC + o] = result[ibt];
+                pfOut[bt * OC + o] = afResult[ibt];
             }
         }
     }
 }
 
-void matmul_backward(float* dinp, float* dweight, float* dbias,
-                     const float* dout, const float* inp, const float* weight,
-                     int B, int T, int C, int OC) {
-    // most of the running time is spent here and in matmul_forward
-    // this backward could be done in a single "round" of loops
-    // but that doesn't afford an efficient parallelization strategy
+void Matmul_Backward(float* pfDInp,
+                     float* pfDWeight,
+                     float* pfDBias,
+                     const float* pfDOut,
+                     const float* pfInp,
+                     const float* pfWeight,
+                     int B,
+                     int T,
+                     int C,
+                     int OC)
+{
+// most of the running time is spent here and in Matmul_Forward
+// this backward could be done in a single "round" of loops
+// but that doesn't afford an efficient parallelization strategy
 
-    // backward into inp first, parallelize over B,T
-    #pragma omp parallel for collapse(2)
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            const float* dout_bt = dout + b * T * OC + t * OC;
-            float* dinp_bt = dinp + b * T * C + t * C;
-            for (int o = 0; o < OC; o++) {
-                const float* wrow = weight + o*C;
-                float d = dout_bt[o];
-                for (int i = 0; i < C; i++) {
-                    dinp_bt[i] += wrow[i] * d;
+// backward into inp first, parallelize over B,T
+#pragma omp parallel for collapse(2)
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            const float* pfDOutBt = pfDOut + b * T * OC + t * OC;
+            float* pfDInpBt = pfDInp + b * T * C + t * C;
+            for (int o = 0; o < OC; o++)
+            {
+                const float* pfWRow = pfWeight + o * C;
+                float fD = pfDOutBt[o];
+                for (int i = 0; i < C; i++)
+                {
+                    pfDInpBt[i] += pfWRow[i] * fD;
                 }
             }
         }
     }
-    // backward into weight/bias, parallelize over output channels OC
-    #pragma omp parallel for
-    for (int o = 0; o < OC; o++) {
-        for (int b = 0; b < B; b++) {
-            for (int t = 0; t < T; t++) {
-                const float* dout_bt = dout + b * T * OC + t * OC;
-                const float* inp_bt = inp + b * T * C + t * C;
-                float* dwrow = dweight + o*C;
-                float d = dout_bt[o];
-                if (dbias != NULL) { dbias[o] += d; }
-                for (int i = 0; i < C; i++) {
-                    dwrow[i] += inp_bt[i] * d;
+// backward into weight/bias, parallelize over output channels OC
+#pragma omp parallel for
+    for (int o = 0; o < OC; o++)
+    {
+        for (int b = 0; b < B; b++)
+        {
+            for (int t = 0; t < T; t++)
+            {
+                const float* pfDOutBt = pfDOut + b * T * OC + t * OC;
+                const float* pfInpBt = pfInp + b * T * C + t * C;
+                float* pfDWRow = pfDWeight + o * C;
+                float fD = pfDOutBt[o];
+                if (pfDBias != NULL)
+                {
+                    pfDBias[o] += fD;
+                }
+                for (int i = 0; i < C; i++)
+                {
+                    pfDWRow[i] += pfInpBt[i] * fD;
                 }
             }
         }
     }
 }
 
-void attention_forward(float* out, float* preatt, float* att,
-                       float* inp,
-                       int B, int T, int C, int NH) {
+void Attention_Forward(float* pfOut,
+                       float* pfPreatt,
+                       float* pfAtt,
+                       float* pfInp,
+                       int B,
+                       int T,
+                       int C,
+                       int NH)
+{
     // input is (B, T, 3C) holding the query, key, value (Q, K, V) vectors
     // preatt, att are (B, NH, T, T). NH = number of heads, T = sequence length
     // that holds the pre-attention and post-attention scores (used in backward)
@@ -278,65 +371,81 @@ void attention_forward(float* out, float* preatt, float* att,
     // attention is the only layer that mixes information across time
     // every other operation is applied at every (b,t) position independently
     // (and of course, no layer mixes information across batch)
-    int C3 = C*3;
+    int C3 = C * 3;
     int hs = C / NH; // head size
-    float scale = 1.0 / sqrtf(hs);
+    float fScale = 1.0 / sqrtf(hs);
 
-    #pragma omp parallel for collapse(3)
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) {
-                float* query_t = inp + b * T * C3 + t * C3 + h * hs;
-                float* preatt_bth = preatt + b*NH*T*T + h*T*T + t*T;
-                float* att_bth = att + b*NH*T*T + h*T*T + t*T;
+#pragma omp parallel for collapse(3)
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            for (int h = 0; h < NH; h++)
+            {
+                float* pfQueryT = pfInp + b * T * C3 + t * C3 + h * hs;
+                float* pfPreattBth = pfPreatt + b * NH * T * T + h * T * T + t * T;
+                float* pfAttBth = pfAtt + b * NH * T * T + h * T * T + t * T;
 
                 // pass 1: calculate query dot key and maxval
-                float maxval = -10000.0f; // TODO something better
-                for (int t2 = 0; t2 <= t; t2++) {
-                    float* key_t2 = inp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
+                float fMaxVal = -10000.0f; // TODO something better
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    float* pfKeyT2 = pfInp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
 
-                    // (query_t) dot (key_t2)
-                    float val = 0.0f;
-                    for (int i = 0; i < hs; i++) {
-                        val += query_t[i] * key_t2[i];
+                    // (pfQueryT) dot (pfKeyT2)
+                    float fVal = 0.0f;
+                    for (int i = 0; i < hs; i++)
+                    {
+                        fVal += pfQueryT[i] * pfKeyT2[i];
                     }
-                    val *= scale;
-                    if (val > maxval) {
-                        maxval = val;
+                    fVal *= fScale;
+                    if (fVal > fMaxVal)
+                    {
+                        fMaxVal = fVal;
                     }
 
-                    preatt_bth[t2] = val;
+                    pfPreattBth[t2] = fVal;
                 }
 
                 // pass 2: calculate the exp and keep track of sum
                 // maxval is being calculated and subtracted only for numerical stability
-                float expsum = 0.0f;
-                for (int t2 = 0; t2 <= t; t2++) {
-                    float expv = expf(preatt_bth[t2] - maxval);
-                    expsum += expv;
-                    att_bth[t2] = expv;
+                float fExpSum = 0.0f;
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    float fExpV = expf(pfPreattBth[t2] - fMaxVal);
+                    fExpSum += fExpV;
+                    pfAttBth[t2] = fExpV;
                 }
-                float expsum_inv = expsum == 0.0f ? 0.0f : 1.0f / expsum;
+                float fExpSumInv = fExpSum == 0.0f ? 0.0f : 1.0f / fExpSum;
 
                 // pass 3: normalize to get the softmax
-                for (int t2 = 0; t2 < T; t2++) {
-                    if (t2 <= t) {
-                        att_bth[t2] *= expsum_inv;
-                    } else {
+                for (int t2 = 0; t2 < T; t2++)
+                {
+                    if (t2 <= t)
+                    {
+                        pfAttBth[t2] *= fExpSumInv;
+                    }
+                    else
+                    {
                         // causal attention mask. not strictly necessary to set to zero here
                         // only doing this explicitly for debugging and checking to PyTorch
-                        att_bth[t2] = 0.0f;
+                        pfAttBth[t2] = 0.0f;
                     }
                 }
 
                 // pass 4: accumulate weighted values into the output of attention
-                float* out_bth = out + b * T * C + t * C + h * hs;
-                for (int i = 0; i < hs; i++) { out_bth[i] = 0.0f; }
-                for (int t2 = 0; t2 <= t; t2++) {
-                    float* value_t2 = inp + b * T * C3 + t2 * C3 + h * hs + C*2; // +C*2 because it's value
-                    float att_btht2 = att_bth[t2];
-                    for (int i = 0; i < hs; i++) {
-                        out_bth[i] += att_btht2 * value_t2[i];
+                float* pfOutBth = pfOut + b * T * C + t * C + h * hs;
+                for (int i = 0; i < hs; i++)
+                {
+                    pfOutBth[i] = 0.0f;
+                }
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    float* pfValueT2 = pfInp + b * T * C3 + t2 * C3 + h * hs + C * 2; // +C*2 because it's value
+                    float fAttBthT2 = pfAttBth[t2];
+                    for (int i = 0; i < hs; i++)
+                    {
+                        pfOutBth[i] += fAttBthT2 * pfValueT2[i];
                     }
                 }
             }
@@ -344,59 +453,76 @@ void attention_forward(float* out, float* preatt, float* att,
     }
 }
 
-void attention_backward(float* dinp, float* dpreatt, float* datt,
-                        float* dout, float* inp, float* att,
-                        int B, int T, int C, int NH) {
+void Attention_Backward(float* pfDInp,
+                        float* pfDPreatt,
+                        float* pfDAtt,
+                        float* pfDOut,
+                        float* pfInp,
+                        float* pfAtt,
+                        int B,
+                        int T,
+                        int C,
+                        int NH)
+{
     // inp/dinp are (B, T, 3C) Q,K,V
     // att/datt/dpreatt are (B, NH, T, T)
     // dout is (B, T, C)
-    int C3 = C*3;
+    int C3 = C * 3;
     int hs = C / NH; // head size
-    float scale = 1.f / sqrtf(hs);
+    float fScale = 1.f / sqrtf(hs);
 
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) {
-                float* att_bth = att + b*NH*T*T + h*T*T + t*T;
-                float* datt_bth = datt + b*NH*T*T + h*T*T + t*T;
-                float* dpreatt_bth = dpreatt + b*NH*T*T + h*T*T + t*T;
-                float* dquery_t = dinp + b * T * C3 + t * C3 + h * hs;
-                float* query_t = inp + b * T * C3 + t * C3 + h * hs;
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            for (int h = 0; h < NH; h++)
+            {
+                float* pfAttBth = pfAtt + b * NH * T * T + h * T * T + t * T;
+                float* pfDAttBth = pfDAtt + b * NH * T * T + h * T * T + t * T;
+                float* pfDPreattBth = pfDPreatt + b * NH * T * T + h * T * T + t * T;
+                float* pfDQueryT = pfDInp + b * T * C3 + t * C3 + h * hs;
+                float* pfQueryT = pfInp + b * T * C3 + t * C3 + h * hs;
 
                 // backward pass 4, through the value accumulation
-                float* dout_bth = dout + b * T * C + t * C + h * hs;
-                for (int t2 = 0; t2 <= t; t2++) {
-                    float* value_t2 = inp + b * T * C3 + t2 * C3 + h * hs + C*2; // +C*2 because it's value
-                    float* dvalue_t2 = dinp + b * T * C3 + t2 * C3 + h * hs + C*2;
-                    for (int i = 0; i < hs; i++) {
+                float* pfDOutBth = pfDOut + b * T * C + t * C + h * hs;
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    float* pfValueT2 = pfInp + b * T * C3 + t2 * C3 + h * hs + C * 2; // +C*2 because it's value
+                    float* pfDValueT2 = pfDInp + b * T * C3 + t2 * C3 + h * hs + C * 2;
+                    for (int i = 0; i < hs; i++)
+                    {
                         // in the forward pass this was:
-                        // out_bth[i] += att_bth[t2] * value_t2[i];
+                        // pfOutBth[i] += pfAttBth[t2] * pfValueT2[i];
                         // so now we have:
-                        datt_bth[t2] += value_t2[i] * dout_bth[i];
-                        dvalue_t2[i] += att_bth[t2] * dout_bth[i];
+                        pfDAttBth[t2] += pfValueT2[i] * pfDOutBth[i];
+                        pfDValueT2[i] += pfAttBth[t2] * pfDOutBth[i];
                     }
                 }
 
                 // backward pass 2 & 3, the softmax
                 // note that softmax (like e.g. tanh) doesn't need the input (preatt) to backward
-                for (int t2 = 0; t2 <= t; t2++) {
-                    for (int t3 = 0; t3 <= t; t3++) {
-                        float indicator = t2 == t3 ? 1.0f : 0.0f;
-                        float local_derivative = att_bth[t2] * (indicator - att_bth[t3]);
-                        dpreatt_bth[t3] += local_derivative * datt_bth[t2];
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    for (int t3 = 0; t3 <= t; t3++)
+                    {
+                        float fIndicator = t2 == t3 ? 1.0f : 0.0f;
+                        float fLocalDerivative = pfAttBth[t2] * (fIndicator - pfAttBth[t3]);
+                        pfDPreattBth[t3] += fLocalDerivative * pfDAttBth[t2];
                     }
                 }
 
                 // backward pass 1, the query @ key matmul
-                for (int t2 = 0; t2 <= t; t2++) {
-                    float* key_t2 = inp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
-                    float* dkey_t2 = dinp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
-                    for (int i = 0; i < hs; i++) {
+                for (int t2 = 0; t2 <= t; t2++)
+                {
+                    float* pfKeyT2 = pfInp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
+                    float* pfDKeyT2 = pfDInp + b * T * C3 + t2 * C3 + h * hs + C; // +C because it's key
+                    for (int i = 0; i < hs; i++)
+                    {
                         // in the forward pass this was:
-                        // preatt_bth[t2] += (query_t[i] * key_t2[i]) * scale;
+                        // pfPreattBth[t2] += (pfQueryT[i] * pfKeyT2[i]) * scale;
                         // so now we have:
-                        dquery_t[i] += key_t2[i] * dpreatt_bth[t2] * scale;
-                        dkey_t2[i] += query_t[i] * dpreatt_bth[t2] * scale;
+                        pfDQueryT[i] += pfKeyT2[i] * pfDPreattBth[t2] * fScale;
+                        pfDKeyT2[i] += pfQueryT[i] * pfDPreattBth[t2] * fScale;
                     }
                 }
             }
@@ -404,13 +530,17 @@ void attention_backward(float* dinp, float* dpreatt, float* datt,
     }
 }
 
-#define GELU_SCALING_FACTOR sqrtf(2.0f / M_PI)
-void gelu_forward(float* out, float* inp, int N) {
+#define c_fGeluScalingFactor sqrtf(2.0f / M_PI)
+void Gelu_Forward(float* pfOut,
+                  float* pfInp,
+                  int N)
+{
     // (approximate) GeLU elementwise non-linearity in the MLP block of Transformer
-    for (int i = 0; i < N; i++) {
-        float x = inp[i];
-        float cube = 0.044715f * x * x * x;
-        out[i] = 0.5f * x * (1.0f + tanhf(GELU_SCALING_FACTOR * (x + cube)));
+    for (int i = 0; i < N; i++)
+    {
+        float fX = pfInp[i];
+        float fCube = 0.044715f * fX * fX * fX;
+        pfOut[i] = 0.5f * fX * (1.0f + tanhf(c_fGeluScalingFactor * (fX + fCube)));
     }
 }
 
@@ -419,102 +549,145 @@ void gelu_forward(float* out, float* inp, int N) {
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("no-finite-math-only")))
 #endif
-void gelu_backward(float* dinp, float* inp, float* dout, int N) {
-    for (int i = 0; i < N; i++) {
-        float x = inp[i];
-        float cube = 0.044715f * x * x * x;
-        float tanh_arg = GELU_SCALING_FACTOR * (x + cube);
-        float tanh_out = tanhf(tanh_arg);
-        float coshf_out = coshf(tanh_arg);
-        float sech_out = 1.0f / (coshf_out * coshf_out);
-        float local_grad = 0.5f * (1.0f + tanh_out) + x * 0.5f * sech_out * GELU_SCALING_FACTOR * (1.0f + 3.0f * 0.044715f * x * x);
-        dinp[i] += local_grad * dout[i];
+void Gelu_Backward(float* pfDInp,
+                   float* pfInp,
+                   float* pfDOut,
+                   int N)
+{
+    for (int i = 0; i < N; i++)
+    {
+        float fX = pfInp[i];
+        float fCube = 0.044715f * fX * fX * fX;
+        float fTanhArg = c_fGeluScalingFactor * (fX + fCube);
+        float fTanhOut = tanhf(fTanhArg);
+        float fCoshfOut = coshf(fTanhArg);
+        float fSechOut = 1.0f / (fCoshfOut * fCoshfOut);
+        float fLocalGrad = 0.5f * (1.0f + fTanhOut) + fX * 0.5f * fSechOut * c_fGeluScalingFactor * (1.0f + 3.0f * 0.044715f * fX * fX);
+        pfDInp[i] += fLocalGrad * pfDOut[i];
     }
 }
 #pragma float_control(pop)
 
-void residual_forward(float* out, float* inp1, float* inp2, int N) {
-    for (int i = 0; i < N; i++) {
-        out[i] = inp1[i] + inp2[i];
+void Residual_Forward(float* pfOut,
+                      float* pfInp1,
+                      float* pfInp2,
+                      int N)
+{
+    for (int i = 0; i < N; i++)
+    {
+        pfOut[i] = pfInp1[i] + pfInp2[i];
     }
 }
 
-void residual_backward(float* dinp1, float* dinp2, float* dout, int N) {
-    for (int i = 0; i < N; i++) {
-        dinp1[i] += dout[i];
-        dinp2[i] += dout[i];
+void Residual_Backward(float* pfDInp1,
+                       float* pfDInp2,
+                       float* pfDOut,
+                       int N)
+{
+    for (int i = 0; i < N; i++)
+    {
+        pfDInp1[i] += pfDOut[i];
+        pfDInp2[i] += pfDOut[i];
     }
 }
 
-void softmax_forward(float* probs, float* logits, int B, int T, int V, int Vp) {
-    // output: probs are (B,T,Vp) of the probabilities (sums to 1.0 in each b,t position)
-    // input: logits is (B,T,Vp) of the unnormalized log probabilities
-    // Vp is the padded vocab size (for efficiency), V is the "real" vocab size
-    // example: Vp is 50304 and V is 50257
-    #pragma omp parallel for collapse(2)
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
+void Softmax_Forward(float* pfProbs,
+                     float* pfLogits,
+                     int B,
+                     int T,
+                     int V,
+                     int Vp)
+{
+// output: probs are (B,T,Vp) of the probabilities (sums to 1.0 in each b,t position)
+// input: logits is (B,T,Vp) of the unnormalized log probabilities
+// Vp is the padded vocab size (for efficiency), V is the "real" vocab size
+// example: Vp is 50304 and V is 50257
+#pragma omp parallel for collapse(2)
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
             // probs <- softmax(logits)
-            float* logits_bt = logits + b * T * Vp + t * Vp;
-            float* probs_bt = probs + b * T * Vp + t * Vp;
+            float* pfLogitsBt = pfLogits + b * T * Vp + t * Vp;
+            float* pfProbsBt = pfProbs + b * T * Vp + t * Vp;
 
             // maxval is only calculated and subtracted for numerical stability
-            float maxval = -10000.0f; // TODO something better
-            for (int i = 0; i < V; i++) {
-                if (logits_bt[i] > maxval) {
-                    maxval = logits_bt[i];
+            float fMaxVal = -10000.0f; // TODO something better
+            for (int i = 0; i < V; i++)
+            {
+                if (pfLogitsBt[i] > fMaxVal)
+                {
+                    fMaxVal = pfLogitsBt[i];
                 }
             }
-            float sum = 0.0f;
-            for (int i = 0; i < V; i++) {
-                probs_bt[i] = expf(logits_bt[i] - maxval);
-                sum += probs_bt[i];
+            float fSum = 0.0f;
+            for (int i = 0; i < V; i++)
+            {
+                pfProbsBt[i] = expf(pfLogitsBt[i] - fMaxVal);
+                fSum += pfProbsBt[i];
             }
             // note we only loop to V, leaving the padded dimensions
-            for (int i = 0; i < V; i++) {
-                probs_bt[i] /= sum;
+            for (int i = 0; i < V; i++)
+            {
+                pfProbsBt[i] /= fSum;
             }
             // for extra super safety we may wish to include this too,
             // forcing the probabilities here to be zero, but it shouldn't matter
-            for (int i = V; i < Vp; i++) {
-                probs_bt[i] = 0.0f;
+            for (int i = V; i < Vp; i++)
+            {
+                pfProbsBt[i] = 0.0f;
             }
         }
     }
 }
 
-void crossentropy_forward(float* losses,
-                          float* probs, int* targets,
-                          int B, int T, int Vp) {
+void CrossEntropy_Forward(float* pfLosses,
+                          float* pfProbs,
+                          int* pnTargets,
+                          int B,
+                          int T,
+                          int Vp)
+{
     // output: losses is (B,T) of the individual losses at each position
     // input: probs are (B,T,Vp) of the probabilities
     // input: targets is (B,T) of integers giving the correct index in logits
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
             // loss = -log(probs[target])
-            float* probs_bt = probs + b * T * Vp + t * Vp;
-            int ix = targets[b * T + t];
-            losses[b * T + t] = -logf(probs_bt[ix]);
+            float* pfProbsBt = pfProbs + b * T * Vp + t * Vp;
+            int nIx = pnTargets[b * T + t];
+            pfLosses[b * T + t] = -logf(pfProbsBt[nIx]);
         }
     }
 }
 
-void crossentropy_softmax_backward(float* dlogits,
-                           float* dlosses, float* probs, int* targets,
-                           int B, int T, int V, int Vp) {
+void CrossEntropySoftmax_Backward(float* pfDLogits,
+                                  float* pfDLosses,
+                                  float* pfProbs,
+                                  int* pnTargets,
+                                  int B,
+                                  int T,
+                                  int V,
+                                  int Vp)
+{
     // backwards through both softmax and crossentropy
-    for (int b = 0; b < B; b++) {
-        for (int t = 0; t < T; t++) {
-            float* dlogits_bt = dlogits + b * T * Vp + t * Vp;
-            float* probs_bt = probs + b * T * Vp + t * Vp;
-            float dloss = dlosses[b * T + t];
-            int ix = targets[b * T + t];
+    for (int b = 0; b < B; b++)
+    {
+        for (int t = 0; t < T; t++)
+        {
+            float* pfDLogitsBt = pfDLogits + b * T * Vp + t * Vp;
+            float* pfProbsBt = pfProbs + b * T * Vp + t * Vp;
+            float fDLoss = pfDLosses[b * T + t];
+            int nIx = pnTargets[b * T + t];
             // note we only loop to V, leaving the padded dimensions
             // of dlogits untouched, so gradient there stays at zero
-            for (int i = 0; i < V; i++) {
-                float p = probs_bt[i];
-                float indicator = i == ix ? 1.0f : 0.0f;
-                dlogits_bt[i] += (p - indicator) * dloss;
+            for (int i = 0; i < V; i++)
+            {
+                float fP = pfProbsBt[i];
+                float fIndicator = i == nIx ? 1.0f : 0.0f;
+                pfDLogitsBt[i] += (fP - fIndicator) * fDLoss;
             }
         }
     }
@@ -523,195 +696,214 @@ void crossentropy_softmax_backward(float* dlogits,
 // ----------------------------------------------------------------------------
 // GPT-2 model definition
 
-typedef struct {
-    int max_seq_len; // max sequence length, e.g. 1024
-    int vocab_size; // vocab size, e.g. 50257
-    int padded_vocab_size; // padded to e.g. %128==0, 50304
-    int num_layers; // number of layers, e.g. 12
-    int num_heads; // number of heads in attention, e.g. 12
-    int channels; // number of channels, e.g. 768
-} GPT2Config;
+typedef struct
+{
+    int m_nMaxSeqLen; // max sequence length, e.g. 1024
+    int m_nVocabSize; // vocab size, e.g. 50257
+    int m_nPaddedVocabSize; // padded to e.g. %128==0, 50304
+    int m_nNumLayers; // number of layers, e.g. 12
+    int m_nNumHeads; // number of heads in attention, e.g. 12
+    int m_nChannels; // number of channels, e.g. 768
+} GPT2_Config;
 
 // the parameters of the model
-#define NUM_PARAMETER_TENSORS 16
-typedef struct {
-    float* wte; // (V, C)
-    float* wpe; // (maxT, C)
-    float* ln1w; // (L, C)
-    float* ln1b; // (L, C)
-    float* qkvw; // (L, 3*C, C)
-    float* qkvb; // (L, 3*C)
-    float* attprojw; // (L, C, C)
-    float* attprojb; // (L, C)
-    float* ln2w; // (L, C)
-    float* ln2b; // (L, C)
-    float* fcw; // (L, 4*C, C)
-    float* fcb; // (L, 4*C)
-    float* fcprojw; // (L, C, 4*C)
-    float* fcprojb; // (L, C)
-    float* lnfw; // (C)
-    float* lnfb; // (C)
-} ParameterTensors;
+#define c_nNumParameterTensors 16
+typedef struct
+{
+    float* m_pfWte; // (V, C)
+    float* m_pfWpe; // (maxT, C)
+    float* m_pfLn1w; // (L, C)
+    float* m_pfLn1b; // (L, C)
+    float* m_pfQkvw; // (L, 3*C, C)
+    float* m_pfQkvb; // (L, 3*C)
+    float* m_pfAttprojw; // (L, C, C)
+    float* m_pfAttprojb; // (L, C)
+    float* m_pfLn2w; // (L, C)
+    float* m_pfLn2b; // (L, C)
+    float* m_pfFcw; // (L, 4*C, C)
+    float* m_pfFcb; // (L, 4*C)
+    float* m_pfFcprojw; // (L, C, 4*C)
+    float* m_pfFcprojb; // (L, C)
+    float* m_pfLnfw; // (C)
+    float* m_pfLnfb; // (C)
+} GPT2_ParameterTensors;
 
-void fill_in_parameter_sizes(size_t* param_sizes, GPT2Config config) {
-    size_t Vp = config.padded_vocab_size;
-    size_t C = config.channels;
-    size_t maxT = config.max_seq_len;
-    size_t L = config.num_layers;
-    param_sizes[0] = Vp * C; // wte
-    param_sizes[1] = maxT * C; // wpe
-    param_sizes[2] = L * C; // ln1w
-    param_sizes[3] = L * C; // ln1b
-    param_sizes[4] = L * (3 * C) * C; // qkvw
-    param_sizes[5] = L * (3 * C); // qkvb
-    param_sizes[6] = L * C * C; // attprojw
-    param_sizes[7] = L * C; // attprojb
-    param_sizes[8] = L * C; // ln2w
-    param_sizes[9] = L * C; // ln2b
-    param_sizes[10] = L * (4 * C) * C; // fcw
-    param_sizes[11] = L * (4 * C); // fcb
-    param_sizes[12] = L * C * (4 * C); // fcprojw
-    param_sizes[13] = L * C; // fcprojb
-    param_sizes[14] = C; // lnfw
-    param_sizes[15] = C; // lnfb
+void GPT2_FillInParameterSizes(size_t* pnParamSizes, GPT2_Config oConfig)
+{
+    size_t Vp = oConfig.m_nPaddedVocabSize;
+    size_t C = oConfig.m_nChannels;
+    size_t maxT = oConfig.m_nMaxSeqLen;
+    size_t L = oConfig.m_nNumLayers;
+    pnParamSizes[0] = Vp * C; // wte
+    pnParamSizes[1] = maxT * C; // wpe
+    pnParamSizes[2] = L * C; // ln1w
+    pnParamSizes[3] = L * C; // ln1b
+    pnParamSizes[4] = L * (3 * C) * C; // qkvw
+    pnParamSizes[5] = L * (3 * C); // qkvb
+    pnParamSizes[6] = L * C * C; // attprojw
+    pnParamSizes[7] = L * C; // attprojb
+    pnParamSizes[8] = L * C; // ln2w
+    pnParamSizes[9] = L * C; // ln2b
+    pnParamSizes[10] = L * (4 * C) * C; // fcw
+    pnParamSizes[11] = L * (4 * C); // fcb
+    pnParamSizes[12] = L * C * (4 * C); // fcprojw
+    pnParamSizes[13] = L * C; // fcprojb
+    pnParamSizes[14] = C; // lnfw
+    pnParamSizes[15] = C; // lnfb
 }
 
 // allocate memory for the parameters and point the individual tensors to the right places
-float* malloc_and_point_parameters(ParameterTensors* params, size_t* param_sizes) {
-    size_t num_parameters = 0;
-    for (size_t i = 0; i < NUM_PARAMETER_TENSORS; i++) {
-        num_parameters += param_sizes[i];
+float* GPT2_pfMallocAndPointParameters(GPT2_ParameterTensors* poParams, size_t* pnParamSizes)
+{
+    size_t nNumParameters = 0;
+    for (size_t i = 0; i < c_nNumParameterTensors; i++)
+    {
+        nNumParameters += pnParamSizes[i];
     }
     // malloc all parameters all at once
-    float* params_memory = (float*)mallocCheck(num_parameters * sizeof(float));
+    float* pfParamsMemory = (float*)mallocCheck(nNumParameters * sizeof(float));
     // assign all the tensors
-    float** ptrs[] = {
-        &params->wte, &params->wpe, &params->ln1w, &params->ln1b, &params->qkvw, &params->qkvb,
-        &params->attprojw, &params->attprojb, &params->ln2w, &params->ln2b, &params->fcw, &params->fcb,
-        &params->fcprojw, &params->fcprojb, &params->lnfw, &params->lnfb
-    };
-    float* params_memory_iterator = params_memory;
-    for (size_t i = 0; i < NUM_PARAMETER_TENSORS; i++) {
-        *(ptrs[i]) = params_memory_iterator;
-        params_memory_iterator += param_sizes[i];
+    float** appfPtrs[] = {
+        &poParams->m_pfWte, &poParams->m_pfWpe, &poParams->m_pfLn1w, &poParams->m_pfLn1b, &poParams->m_pfQkvw, &poParams->m_pfQkvb,
+        &poParams->m_pfAttprojw, &poParams->m_pfAttprojb, &poParams->m_pfLn2w, &poParams->m_pfLn2b, &poParams->m_pfFcw, &poParams->m_pfFcb,
+        &poParams->m_pfFcprojw, &poParams->m_pfFcprojb, &poParams->m_pfLnfw, &poParams->m_pfLnfb};
+    float* pfParamsMemoryIterator = pfParamsMemory;
+    for (size_t i = 0; i < c_nNumParameterTensors; i++)
+    {
+        *(appfPtrs[i]) = pfParamsMemoryIterator;
+        pfParamsMemoryIterator += pnParamSizes[i];
     }
-    return params_memory;
+    return pfParamsMemory;
 }
 
-#define NUM_ACTIVATION_TENSORS 23
-typedef struct {
-    float* encoded; // (B, T, C)
-    float* ln1; // (L, B, T, C)
-    float* ln1_mean; // (L, B, T)
-    float* ln1_rstd; // (L, B, T)
-    float* qkv; // (L, B, T, 3*C)
-    float* atty; // (L, B, T, C)
-    float* preatt; // (L, B, NH, T, T)
-    float* att; // (L, B, NH, T, T)
-    float* attproj; // (L, B, T, C)
-    float* residual2; // (L, B, T, C)
-    float* ln2; // (L, B, T, C)
-    float* ln2_mean; // (L, B, T)
-    float* ln2_rstd; // (L, B, T)
-    float* fch; // (L, B, T, 4*C)
-    float* fch_gelu; // (L, B, T, 4*C)
-    float* fcproj; // (L, B, T, C)
-    float* residual3; // (L, B, T, C)
-    float* lnf; // (B, T, C)
-    float* lnf_mean; // (B, T)
-    float* lnf_rstd; // (B, T)
-    float* logits; // (B, T, V)
-    float* probs; // (B, T, V)
-    float* losses; // (B, T)
-} ActivationTensors;
+#define c_nNumActivationTensors 23
+typedef struct
+{
+    float* m_pfEncoded; // (B, T, C)
+    float* m_pfLn1; // (L, B, T, C)
+    float* m_pfLn1Mean; // (L, B, T)
+    float* m_pfLn1Rstd; // (L, B, T)
+    float* m_pfQkv; // (L, B, T, 3*C)
+    float* m_pfAtty; // (L, B, T, C)
+    float* m_pfPreatt; // (L, B, NH, T, T)
+    float* m_pfAtt; // (L, B, NH, T, T)
+    float* m_pfAttproj; // (L, B, T, C)
+    float* m_pfResidual2; // (L, B, T, C)
+    float* m_pfLn2; // (L, B, T, C)
+    float* m_pfLn2Mean; // (L, B, T)
+    float* m_pfLn2Rstd; // (L, B, T)
+    float* m_pfFch; // (L, B, T, 4*C)
+    float* m_pfFchGelu; // (L, B, T, 4*C)
+    float* m_pfFcproj; // (L, B, T, C)
+    float* m_pfResidual3; // (L, B, T, C)
+    float* m_pfLnf; // (B, T, C)
+    float* m_pfLnfMean; // (B, T)
+    float* m_pfLnfRstd; // (B, T)
+    float* m_pfLogits; // (B, T, V)
+    float* m_pfProbs; // (B, T, V)
+    float* m_pfLosses; // (B, T)
+} GPT2_ActivationTensors;
 
-void fill_in_activation_sizes(size_t* act_sizes, GPT2Config config, int B, int T) {
-    size_t C = config.channels;
-    size_t NH = config.num_heads;
-    size_t L = config.num_layers;
-    size_t Vp = config.padded_vocab_size;
-    act_sizes[0] = B * T * C; // encoded
-    act_sizes[1] = L * B * T * C; // ln1
-    act_sizes[2] = L * B * T; // ln1_mean
-    act_sizes[3] = L * B * T; // ln1_rstd
-    act_sizes[4] = L * B * T * 3 * C; // qkv
-    act_sizes[5] = L * B * T * C; // atty
-    act_sizes[6] = L * B * NH * T * T; // preatt
-    act_sizes[7] = L * B * NH * T * T; // att
-    act_sizes[8] = L * B * T * C; // attproj
-    act_sizes[9] = L * B * T * C; // residual2
-    act_sizes[10] = L * B * T * C; // ln2
-    act_sizes[11] = L * B * T; // ln2_mean
-    act_sizes[12] = L * B * T; // ln2_rstd
-    act_sizes[13] = L * B * T * 4 * C; // fch
-    act_sizes[14] = L * B * T * 4 * C; // fch_gelu
-    act_sizes[15] = L * B * T * C; // fcproj
-    act_sizes[16] = L * B * T * C; // residual3
-    act_sizes[17] = B * T * C; // lnf
-    act_sizes[18] = B * T; // lnf_mean
-    act_sizes[19] = B * T; // lnf_rstd
-    act_sizes[20] = B * T * Vp; // logits
-    act_sizes[21] = B * T * Vp; // probs
-    act_sizes[22] = B * T; // losses
+void GPT2_FillInActivationSizes(size_t* pnActSizes,
+                                GPT2_Config oConfig,
+                                int B,
+                                int T)
+{
+    size_t C = oConfig.m_nChannels;
+    size_t NH = oConfig.m_nNumHeads;
+    size_t L = oConfig.m_nNumLayers;
+    size_t Vp = oConfig.m_nPaddedVocabSize;
+    pnActSizes[0] = B * T * C; // encoded
+    pnActSizes[1] = L * B * T * C; // ln1
+    pnActSizes[2] = L * B * T; // ln1_mean
+    pnActSizes[3] = L * B * T; // ln1_rstd
+    pnActSizes[4] = L * B * T * 3 * C; // qkv
+    pnActSizes[5] = L * B * T * C; // atty
+    pnActSizes[6] = L * B * NH * T * T; // preatt
+    pnActSizes[7] = L * B * NH * T * T; // att
+    pnActSizes[8] = L * B * T * C; // attproj
+    pnActSizes[9] = L * B * T * C; // residual2
+    pnActSizes[10] = L * B * T * C; // ln2
+    pnActSizes[11] = L * B * T; // ln2_mean
+    pnActSizes[12] = L * B * T; // ln2_rstd
+    pnActSizes[13] = L * B * T * 4 * C; // fch
+    pnActSizes[14] = L * B * T * 4 * C; // fch_gelu
+    pnActSizes[15] = L * B * T * C; // fcproj
+    pnActSizes[16] = L * B * T * C; // residual3
+    pnActSizes[17] = B * T * C; // lnf
+    pnActSizes[18] = B * T; // lnf_mean
+    pnActSizes[19] = B * T; // lnf_rstd
+    pnActSizes[20] = B * T * Vp; // logits
+    pnActSizes[21] = B * T * Vp; // probs
+    pnActSizes[22] = B * T; // losses
 }
 
-float* malloc_and_point_activations(ActivationTensors* acts, size_t* act_sizes) {
-    size_t num_activations = 0;
-    for (size_t i = 0; i < NUM_ACTIVATION_TENSORS; i++) {
-        num_activations += act_sizes[i];
+float* GPT2_pfMallocAndPointActivations(GPT2_ActivationTensors* poActs, size_t* pnActSizes)
+{
+    size_t nNumActivations = 0;
+    for (size_t i = 0; i < c_nNumActivationTensors; i++)
+    {
+        nNumActivations += pnActSizes[i];
     }
-    float* acts_memory = (float*)mallocCheck(num_activations * sizeof(float));
-    float** ptrs[] = {
-        &acts->encoded, &acts->ln1, &acts->ln1_mean, &acts->ln1_rstd, &acts->qkv, &acts->atty,
-        &acts->preatt, &acts->att, &acts->attproj, &acts->residual2, &acts->ln2, &acts->ln2_mean,
-        &acts->ln2_rstd, &acts->fch, &acts->fch_gelu, &acts->fcproj, &acts->residual3, &acts->lnf,
-        &acts->lnf_mean, &acts->lnf_rstd, &acts->logits, &acts->probs, &acts->losses
-    };
-    float* acts_memory_iterator = acts_memory;
-    for (size_t i = 0; i < NUM_ACTIVATION_TENSORS; i++) {
-        *(ptrs[i]) = acts_memory_iterator;
-        acts_memory_iterator += act_sizes[i];
+    float* pfActsMemory = (float*)mallocCheck(nNumActivations * sizeof(float));
+    float** appfPtrs[] = {
+        &poActs->m_pfEncoded, &poActs->m_pfLn1, &poActs->m_pfLn1Mean, &poActs->m_pfLn1Rstd, &poActs->m_pfQkv, &poActs->m_pfAtty,
+        &poActs->m_pfPreatt, &poActs->m_pfAtt, &poActs->m_pfAttproj, &poActs->m_pfResidual2, &poActs->m_pfLn2, &poActs->m_pfLn2Mean,
+        &poActs->m_pfLn2Rstd, &poActs->m_pfFch, &poActs->m_pfFchGelu, &poActs->m_pfFcproj, &poActs->m_pfResidual3, &poActs->m_pfLnf,
+        &poActs->m_pfLnfMean, &poActs->m_pfLnfRstd, &poActs->m_pfLogits, &poActs->m_pfProbs, &poActs->m_pfLosses};
+    float* pfActsMemoryIterator = pfActsMemory;
+    for (size_t i = 0; i < c_nNumActivationTensors; i++)
+    {
+        *(appfPtrs[i]) = pfActsMemoryIterator;
+        pfActsMemoryIterator += pnActSizes[i];
     }
-    return acts_memory;
+    return pfActsMemory;
 }
 
-typedef struct {
-    GPT2Config config;
+typedef struct
+{
+    GPT2_Config m_oConfig;
     // the weights (parameters) of the model, and their sizes
-    ParameterTensors params;
-    size_t param_sizes[NUM_PARAMETER_TENSORS];
-    float* params_memory;
-    size_t num_parameters;
+    GPT2_ParameterTensors m_oParams;
+    size_t m_anParamSizes[c_nNumParameterTensors];
+    float* m_pfParamsMemory;
+    size_t m_nNumParameters;
     // gradients of the weights
-    ParameterTensors grads;
-    float* grads_memory;
+    GPT2_ParameterTensors m_oGrads;
+    float* m_pfGradsMemory;
     // buffers for the AdamW optimizer
-    float* m_memory;
-    float* v_memory;
+    float* m_pfMMemory;
+    float* m_pfVMemory;
     // the activations of the model, and their sizes
-    ActivationTensors acts;
-    size_t act_sizes[NUM_ACTIVATION_TENSORS];
-    float* acts_memory;
-    size_t num_activations;
+    GPT2_ActivationTensors m_oActs;
+    size_t m_anActSizes[c_nNumActivationTensors];
+    float* m_pfActsMemory;
+    size_t m_nNumActivations;
     // gradients of the activations
-    ActivationTensors grads_acts;
-    float* grads_acts_memory;
+    GPT2_ActivationTensors m_oGradsActs;
+    float* m_pfGradsActsMemory;
     // other run state configuration
-    int batch_size; // the batch size (B) of current forward pass
-    int seq_len; // the sequence length (T) of current forward pass
-    int* inputs; // the input tokens for the current forward pass
-    int* targets; // the target tokens for the current forward pass
-    float mean_loss; // after a forward pass with targets, will be populated with the mean loss
+    int m_nBatchSize; // the batch size (B) of current forward pass
+    int m_nSeqLen; // the sequence length (T) of current forward pass
+    int* m_pnInputs; // the input tokens for the current forward pass
+    int* m_pnTargets; // the target tokens for the current forward pass
+    float m_fMeanLoss; // after a forward pass with targets, will be populated with the mean loss
 } GPT2;
 
-void gpt2_build_from_checkpoint(GPT2 *model, const char* checkpoint_path) {
+void GPT2_BuildFromCheckpoint(GPT2* poModel, const char* strCheckpointPath)
+{
 
     // read in model from a checkpoint file
-    FILE *model_file = fopenCheck(checkpoint_path, "rb");
-    int model_header[256];
-    freadCheck(model_header, sizeof(int), 256, model_file);
-    if (model_header[0] != 20240326) { printf("Bad magic model file\n"); exit(1); }
-    if (model_header[1] != 3) {
+    FILE* poModelFile = fopenCheck(strCheckpointPath, "rb");
+    int anModelHeader[256];
+    freadCheck(anModelHeader, sizeof(int), 256, poModelFile);
+    if (anModelHeader[0] != 20240326)
+    {
+        printf("Bad magic model file\n");
+        exit(1);
+    }
+    if (anModelHeader[1] != 3)
+    {
         printf("Bad version in model file\n");
         printf("---> HINT: try to re-run `python train_gpt2.py`\n");
         exit(1);
@@ -719,12 +911,12 @@ void gpt2_build_from_checkpoint(GPT2 *model, const char* checkpoint_path) {
 
     // read in hyperparameters
     size_t maxT, V, Vp, L, NH, C; // size_t to prevent int overflow
-    model->config.max_seq_len = maxT = model_header[2];
-    model->config.vocab_size = V = model_header[3];
-    model->config.num_layers = L = model_header[4];
-    model->config.num_heads = NH = model_header[5];
-    model->config.channels = C = model_header[6];
-    model->config.padded_vocab_size = Vp = model_header[7];
+    poModel->m_oConfig.m_nMaxSeqLen = maxT = anModelHeader[2];
+    poModel->m_oConfig.m_nVocabSize = V = anModelHeader[3];
+    poModel->m_oConfig.m_nNumLayers = L = anModelHeader[4];
+    poModel->m_oConfig.m_nNumHeads = NH = anModelHeader[5];
+    poModel->m_oConfig.m_nChannels = C = anModelHeader[6];
+    poModel->m_oConfig.m_nPaddedVocabSize = Vp = anModelHeader[7];
     printf("[GPT-2]\n");
     printf("max_seq_len: %zu\n", maxT);
     printf("vocab_size: %zu\n", V);
@@ -734,313 +926,359 @@ void gpt2_build_from_checkpoint(GPT2 *model, const char* checkpoint_path) {
     printf("channels: %zu\n", C);
 
     // allocate space for all the parameters and read them in
-    fill_in_parameter_sizes(model->param_sizes,  model->config);
+    GPT2_FillInParameterSizes(poModel->m_anParamSizes, poModel->m_oConfig);
 
     // count the number of parameters
-    size_t num_parameters = 0;
-    for (size_t i = 0; i < NUM_PARAMETER_TENSORS; i++) {
-        num_parameters += model->param_sizes[i];
+    size_t nNumParameters = 0;
+    for (size_t i = 0; i < c_nNumParameterTensors; i++)
+    {
+        nNumParameters += poModel->m_anParamSizes[i];
     }
-    printf("num_parameters: %zu\n", num_parameters);
-    model->num_parameters = num_parameters;
+    printf("num_parameters: %zu\n", nNumParameters);
+    poModel->m_nNumParameters = nNumParameters;
 
     // read in all the parameters from file
-    model->params_memory = malloc_and_point_parameters(&model->params, model->param_sizes);
-    freadCheck(model->params_memory, sizeof(float), num_parameters, model_file);
-    fcloseCheck(model_file);
+    poModel->m_pfParamsMemory = GPT2_pfMallocAndPointParameters(&poModel->m_oParams, poModel->m_anParamSizes);
+    freadCheck(poModel->m_pfParamsMemory, sizeof(float), nNumParameters, poModelFile);
+    fcloseCheck(poModelFile);
 
     // other inits
-    model->acts_memory = NULL;
-    model->grads_memory = NULL;
-    model->m_memory = NULL;
-    model->v_memory = NULL;
-    model->grads_acts_memory = NULL;
-    model->inputs = NULL;
-    model->targets = NULL;
-    model->batch_size = 0;
-    model->seq_len = 0;
-    model->mean_loss = -1.0f; // -1.0f will designate no loss
+    poModel->m_pfActsMemory = NULL;
+    poModel->m_pfGradsMemory = NULL;
+    poModel->m_pfMMemory = NULL;
+    poModel->m_pfVMemory = NULL;
+    poModel->m_pfGradsActsMemory = NULL;
+    poModel->m_pnInputs = NULL;
+    poModel->m_pnTargets = NULL;
+    poModel->m_nBatchSize = 0;
+    poModel->m_nSeqLen = 0;
+    poModel->m_fMeanLoss = -1.0f; // -1.0f will designate no loss
 }
 
-void gpt2_forward(GPT2 *model, int* inputs, int* targets, size_t B, size_t T) {
+void GPT2_Forward(GPT2* poModel,
+                  int* pnInputs,
+                  int* pnTargets,
+                  size_t B,
+                  size_t T)
+{
     // targets are optional and could be NULL
 
     // ensure the model was initialized or error out
-    if (model->params_memory == NULL) {
+    if (poModel->m_pfParamsMemory == NULL)
+    {
         printf("Error: model was not initialized properly.\n");
         exit(1);
     }
 
     // convenience parameters (size_t to help prevent int overflow)
-    size_t V = model->config.vocab_size;
-    size_t Vp = model->config.padded_vocab_size;
-    size_t L = model->config.num_layers;
-    size_t NH = model->config.num_heads;
-    size_t C = model->config.channels;
+    size_t V = poModel->m_oConfig.m_nVocabSize;
+    size_t Vp = poModel->m_oConfig.m_nPaddedVocabSize;
+    size_t L = poModel->m_oConfig.m_nNumLayers;
+    size_t NH = poModel->m_oConfig.m_nNumHeads;
+    size_t C = poModel->m_oConfig.m_nChannels;
 
     // validate inputs, all indices must be in the range [0, V)
-    for(int i = 0; i < B * T; i++) {
-        assert(0 <= inputs[i] && inputs[i] < V);
-        if (targets != NULL) {
-            assert(0 <= targets[i] && targets[i] < V);
+    for (int i = 0; i < B * T; i++)
+    {
+        assert(0 <= pnInputs[i] && pnInputs[i] < V);
+        if (pnTargets != NULL)
+        {
+            assert(0 <= pnTargets[i] && pnTargets[i] < V);
         }
     }
 
     // allocate space for all the activations if needed (done here, lazily)
-    if(model->acts_memory == NULL) {
+    if (poModel->m_pfActsMemory == NULL)
+    {
         // record the current B,T as well
-        model->batch_size = B;
-        model->seq_len = T;
+        poModel->m_nBatchSize = B;
+        poModel->m_nSeqLen = T;
         // and now allocate the space
-        fill_in_activation_sizes(model->act_sizes, model->config, B, T);
-        size_t num_activations = 0;
-        for (size_t i = 0; i < NUM_ACTIVATION_TENSORS; i++) {
-            num_activations += model->act_sizes[i];
+        GPT2_FillInActivationSizes(poModel->m_anActSizes, poModel->m_oConfig, B, T);
+        size_t nNumActivations = 0;
+        for (size_t i = 0; i < c_nNumActivationTensors; i++)
+        {
+            nNumActivations += poModel->m_anActSizes[i];
         }
-        printf("num_activations: %zu\n", num_activations);
-        model->num_activations = num_activations;
-        model->acts_memory = malloc_and_point_activations(&model->acts, model->act_sizes);
+        printf("num_activations: %zu\n", nNumActivations);
+        poModel->m_nNumActivations = nNumActivations;
+        poModel->m_pfActsMemory = GPT2_pfMallocAndPointActivations(&poModel->m_oActs, poModel->m_anActSizes);
         // also create memory for caching inputs and targets
-        model->inputs = (int*)mallocCheck(B * T * sizeof(int));
-        model->targets = (int*)mallocCheck(B * T * sizeof(int)); // might be unused if we never have targets but it's small
-    } else {
+        poModel->m_pnInputs = (int*)mallocCheck(B * T * sizeof(int));
+        poModel->m_pnTargets = (int*)mallocCheck(B * T * sizeof(int)); // might be unused if we never have targets but it's small
+    }
+    else
+    {
         // validate B,T is consistent with how we've allocated the memory before
         // in principle we could get more clever here in the future, for now this is safest
-        if (B != model->batch_size || T != model->seq_len) {
-            printf("Model: B=%d T=%d, Desired: B=%d T=%d\n", model->batch_size, model->seq_len, (int)B, (int)T);
+        if (B != poModel->m_nBatchSize || T != poModel->m_nSeqLen)
+        {
+            printf("Model: B=%d T=%d, Desired: B=%d T=%d\n", poModel->m_nBatchSize, poModel->m_nSeqLen, (int)B, (int)T);
             exit(EXIT_FAILURE);
         }
     }
 
     // cache the inputs/targets
-    memcpy(model->inputs, inputs, B * T * sizeof(int));
-    if (targets != NULL) {
-        memcpy(model->targets, targets, B * T * sizeof(int));
+    memcpy(poModel->m_pnInputs, pnInputs, B * T * sizeof(int));
+    if (pnTargets != NULL)
+    {
+        memcpy(poModel->m_pnTargets, pnTargets, B * T * sizeof(int));
     }
 
     // forward pass
-    ParameterTensors params = model->params; // for brevity
-    ActivationTensors acts = model->acts;
-    float* residual;
-    encoder_forward(acts.encoded, inputs, params.wte, params.wpe, B, T, C); // encoding goes into residual[0]
-    for (int l = 0; l < L; l++) {
+    GPT2_ParameterTensors oParams = poModel->m_oParams; // for brevity
+    GPT2_ActivationTensors oActs = poModel->m_oActs;
+    float* pfResidual;
+    Encoder_Forward(oActs.m_pfEncoded, pnInputs, oParams.m_pfWte, oParams.m_pfWpe, B, T, C); // encoding goes into residual[0]
+    for (int l = 0; l < L; l++)
+    {
 
-        residual = l == 0 ? acts.encoded : acts.residual3 + (l-1) * B * T * C;
+        pfResidual = l == 0 ? oActs.m_pfEncoded : oActs.m_pfResidual3 + (l - 1) * B * T * C;
 
         // get the pointers of the weights for this layer
-        float* l_ln1w = params.ln1w + l * C;
-        float* l_ln1b = params.ln1b + l * C;
-        float* l_qkvw = params.qkvw + l * 3*C * C;
-        float* l_qkvb = params.qkvb + l * 3*C;
-        float* l_attprojw = params.attprojw + l * C * C;
-        float* l_attprojb = params.attprojb + l * C;
-        float* l_ln2w = params.ln2w + l * C;
-        float* l_ln2b = params.ln2b + l * C;
-        float* l_fcw = params.fcw + l * 4*C * C;
-        float* l_fcb = params.fcb + l * 4*C;
-        float* l_fcprojw = params.fcprojw + l * C * 4*C;
-        float* l_fcprojb = params.fcprojb + l * C;
+        float* pfLn1w = oParams.m_pfLn1w + l * C;
+        float* pfLn1b = oParams.m_pfLn1b + l * C;
+        float* pfQkvw = oParams.m_pfQkvw + l * 3 * C * C;
+        float* pfQkvb = oParams.m_pfQkvb + l * 3 * C;
+        float* pfAttprojw = oParams.m_pfAttprojw + l * C * C;
+        float* pfAttprojb = oParams.m_pfAttprojb + l * C;
+        float* pfLn2w = oParams.m_pfLn2w + l * C;
+        float* pfLn2b = oParams.m_pfLn2b + l * C;
+        float* pfFcw = oParams.m_pfFcw + l * 4 * C * C;
+        float* pfFcb = oParams.m_pfFcb + l * 4 * C;
+        float* pfFcprojw = oParams.m_pfFcprojw + l * C * 4 * C;
+        float* pfFcprojb = oParams.m_pfFcprojb + l * C;
 
         // get the pointers of the activations for this layer
-        float* l_ln1 = acts.ln1 + l * B * T * C;
-        float* l_ln1_mean = acts.ln1_mean + l * B * T;
-        float* l_ln1_rstd = acts.ln1_rstd + l * B * T;
-        float* l_qkv = acts.qkv + l * B * T * 3*C;
-        float* l_atty = acts.atty + l * B * T * C;
-        float* l_preatt = acts.preatt + l * B * NH * T * T;
-        float* l_att = acts.att + l * B * NH * T * T;
-        float* l_attproj = acts.attproj + l * B * T * C;
-        float* l_residual2 = acts.residual2 + l * B * T * C;
-        float* l_ln2 = acts.ln2 + l * B * T * C;
-        float* l_ln2_mean = acts.ln2_mean + l * B * T;
-        float* l_ln2_rstd = acts.ln2_rstd + l * B * T;
-        float* l_fch = acts.fch + l * B * T * 4*C;
-        float* l_fch_gelu = acts.fch_gelu + l * B * T * 4*C;
-        float* l_fcproj = acts.fcproj + l * B * T * C;
-        float* l_residual3 = acts.residual3 + l * B * T * C;
+        float* pfLn1 = oActs.m_pfLn1 + l * B * T * C;
+        float* pfLn1Mean = oActs.m_pfLn1Mean + l * B * T;
+        float* pfLn1Rstd = oActs.m_pfLn1Rstd + l * B * T;
+        float* pfQkv = oActs.m_pfQkv + l * B * T * 3 * C;
+        float* pfAtty = oActs.m_pfAtty + l * B * T * C;
+        float* pfPreatt = oActs.m_pfPreatt + l * B * NH * T * T;
+        float* pfAtt = oActs.m_pfAtt + l * B * NH * T * T;
+        float* pfAttproj = oActs.m_pfAttproj + l * B * T * C;
+        float* pfResidual2 = oActs.m_pfResidual2 + l * B * T * C;
+        float* pfLn2 = oActs.m_pfLn2 + l * B * T * C;
+        float* pfLn2Mean = oActs.m_pfLn2Mean + l * B * T;
+        float* pfLn2Rstd = oActs.m_pfLn2Rstd + l * B * T;
+        float* pfFch = oActs.m_pfFch + l * B * T * 4 * C;
+        float* pfFchGelu = oActs.m_pfFchGelu + l * B * T * 4 * C;
+        float* pfFcproj = oActs.m_pfFcproj + l * B * T * C;
+        float* pfResidual3 = oActs.m_pfResidual3 + l * B * T * C;
 
         // now do the forward pass
-        layernorm_forward(l_ln1, l_ln1_mean, l_ln1_rstd, residual, l_ln1w, l_ln1b, B, T, C);
-        matmul_forward(l_qkv, l_ln1, l_qkvw, l_qkvb, B, T, C, 3*C);
-        attention_forward(l_atty, l_preatt, l_att, l_qkv, B, T, C, NH);
-        matmul_forward(l_attproj, l_atty, l_attprojw, l_attprojb, B, T, C, C);
-        residual_forward(l_residual2, residual, l_attproj, B*T*C);
-        layernorm_forward(l_ln2, l_ln2_mean, l_ln2_rstd, l_residual2, l_ln2w, l_ln2b, B, T, C);
-        matmul_forward(l_fch, l_ln2, l_fcw, l_fcb, B, T, C, 4*C);
-        gelu_forward(l_fch_gelu, l_fch, B*T*4*C);
-        matmul_forward(l_fcproj, l_fch_gelu, l_fcprojw, l_fcprojb, B, T, 4*C, C);
-        residual_forward(l_residual3, l_residual2, l_fcproj, B*T*C);
+        LayerNorm_Forward(pfLn1, pfLn1Mean, pfLn1Rstd, pfResidual, pfLn1w, pfLn1b, B, T, C);
+        Matmul_Forward(pfQkv, pfLn1, pfQkvw, pfQkvb, B, T, C, 3 * C);
+        Attention_Forward(pfAtty, pfPreatt, pfAtt, pfQkv, B, T, C, NH);
+        Matmul_Forward(pfAttproj, pfAtty, pfAttprojw, pfAttprojb, B, T, C, C);
+        Residual_Forward(pfResidual2, pfResidual, pfAttproj, B * T * C);
+        LayerNorm_Forward(pfLn2, pfLn2Mean, pfLn2Rstd, pfResidual2, pfLn2w, pfLn2b, B, T, C);
+        Matmul_Forward(pfFch, pfLn2, pfFcw, pfFcb, B, T, C, 4 * C);
+        Gelu_Forward(pfFchGelu, pfFch, B * T * 4 * C);
+        Matmul_Forward(pfFcproj, pfFchGelu, pfFcprojw, pfFcprojb, B, T, 4 * C, C);
+        Residual_Forward(pfResidual3, pfResidual2, pfFcproj, B * T * C);
     }
-    residual = acts.residual3 + (L-1) * B * T * C; // last residual is in residual3
-    layernorm_forward(acts.lnf, acts.lnf_mean, acts.lnf_rstd, residual, params.lnfw, params.lnfb, B, T, C);
-    matmul_forward(acts.logits, acts.lnf, params.wte, NULL, B, T, C, Vp);
-    softmax_forward(acts.probs, acts.logits, B, T, V, Vp);
+    pfResidual = oActs.m_pfResidual3 + (L - 1) * B * T * C; // last residual is in residual3
+    LayerNorm_Forward(oActs.m_pfLnf, oActs.m_pfLnfMean, oActs.m_pfLnfRstd, pfResidual, oParams.m_pfLnfw, oParams.m_pfLnfb, B, T, C);
+    Matmul_Forward(oActs.m_pfLogits, oActs.m_pfLnf, oParams.m_pfWte, NULL, B, T, C, Vp);
+    Softmax_Forward(oActs.m_pfProbs, oActs.m_pfLogits, B, T, V, Vp);
 
     // also forward the cross-entropy loss function if we have the targets
-    if (targets != NULL) {
-        crossentropy_forward(model->acts.losses, model->acts.probs, targets, B, T, Vp);
+    if (pnTargets != NULL)
+    {
+        CrossEntropy_Forward(poModel->m_oActs.m_pfLosses, poModel->m_oActs.m_pfProbs, pnTargets, B, T, Vp);
         // for convenience also evaluate the mean loss
-        float mean_loss = 0.0f;
-        for (int i=0; i<B*T; i++) { mean_loss += model->acts.losses[i]; }
-        mean_loss /= B*T;
-        model->mean_loss = mean_loss;
-    } else {
+        float fMeanLoss = 0.0f;
+        for (int i = 0; i < B * T; i++)
+        {
+            fMeanLoss += poModel->m_oActs.m_pfLosses[i];
+        }
+        fMeanLoss /= B * T;
+        poModel->m_fMeanLoss = fMeanLoss;
+    }
+    else
+    {
         // if we don't have targets, we don't have a loss
-        model->mean_loss = -1.0f;
+        poModel->m_fMeanLoss = -1.0f;
     }
 }
 
-void gpt2_zero_grad(GPT2 *model) {
-    if(model->grads_memory != NULL) { memset(model->grads_memory, 0, model->num_parameters * sizeof(float)); }
-    if(model->grads_acts_memory != NULL) { memset(model->grads_acts_memory, 0, model->num_activations * sizeof(float)); }
+void GPT2_ZeroGrad(GPT2* poModel)
+{
+    if (poModel->m_pfGradsMemory != NULL)
+    {
+        memset(poModel->m_pfGradsMemory, 0, poModel->m_nNumParameters * sizeof(float));
+    }
+    if (poModel->m_pfGradsActsMemory != NULL)
+    {
+        memset(poModel->m_pfGradsActsMemory, 0, poModel->m_nNumActivations * sizeof(float));
+    }
 }
 
-void gpt2_backward(GPT2 *model) {
+void GPT2_Backward(GPT2* poModel)
+{
 
     // double check we forwarded previously, with targets
-    if (model->mean_loss == -1.0f) {
+    if (poModel->m_fMeanLoss == -1.0f)
+    {
         printf("Error: must forward with targets before backward\n");
         exit(1);
     }
 
     // lazily allocate the memory for gradients of the weights and activations, if needed
-    if (model->grads_memory == NULL) {
-        model->grads_memory = malloc_and_point_parameters(&model->grads, model->param_sizes);
-        model->grads_acts_memory = malloc_and_point_activations(&model->grads_acts, model->act_sizes);
-        gpt2_zero_grad(model);
+    if (poModel->m_pfGradsMemory == NULL)
+    {
+        poModel->m_pfGradsMemory = GPT2_pfMallocAndPointParameters(&poModel->m_oGrads, poModel->m_anParamSizes);
+        poModel->m_pfGradsActsMemory = GPT2_pfMallocAndPointActivations(&poModel->m_oGradsActs, poModel->m_anActSizes);
+        GPT2_ZeroGrad(poModel);
     }
 
     // convenience shortcuts (and size_t to help prevent int overflow)
-    size_t B = model->batch_size;
-    size_t T = model->seq_len;
-    size_t V = model->config.vocab_size;
-    size_t Vp = model->config.padded_vocab_size;
-    size_t L = model->config.num_layers;
-    size_t NH = model->config.num_heads;
-    size_t C = model->config.channels;
+    size_t B = poModel->m_nBatchSize;
+    size_t T = poModel->m_nSeqLen;
+    size_t V = poModel->m_oConfig.m_nVocabSize;
+    size_t Vp = poModel->m_oConfig.m_nPaddedVocabSize;
+    size_t L = poModel->m_oConfig.m_nNumLayers;
+    size_t NH = poModel->m_oConfig.m_nNumHeads;
+    size_t C = poModel->m_oConfig.m_nChannels;
 
     // backward pass: go in the reverse order of the forward pass, and call backward() functions
-    ParameterTensors params = model->params; // for brevity
-    ParameterTensors grads = model->grads;
-    ActivationTensors acts = model->acts;
-    ActivationTensors grads_acts = model->grads_acts;
+    GPT2_ParameterTensors oParams = poModel->m_oParams; // for brevity
+    GPT2_ParameterTensors oGrads = poModel->m_oGrads;
+    GPT2_ActivationTensors oActs = poModel->m_oActs;
+    GPT2_ActivationTensors oGradsActs = poModel->m_oGradsActs;
 
     // we kick off the chain rule by filling in dlosses with 1.0f/(B*T)
     // technically this is a small, inline backward() pass of calculating
     // total, final loss as the mean over all losses over all (B,T) positions in the batch
-    float dloss_mean = 1.0f / (B*T);
-    for (int i = 0; i < B*T; i++) { grads_acts.losses[i] = dloss_mean; }
+    float fDLossMean = 1.0f / (B * T);
+    for (int i = 0; i < B * T; i++)
+    {
+        oGradsActs.m_pfLosses[i] = fDLossMean;
+    }
 
-    crossentropy_softmax_backward(grads_acts.logits, grads_acts.losses, acts.probs, model->targets, B, T, V, Vp);
-    matmul_backward(grads_acts.lnf, grads.wte, NULL, grads_acts.logits, acts.lnf, params.wte, B, T, C, Vp);
-    float* residual = acts.residual3 + (L-1) * B * T * C; // last layer's residual
-    float* dresidual = grads_acts.residual3 + (L-1) * B * T * C; // write to last layer's residual
-    layernorm_backward(dresidual, grads.lnfw, grads.lnfb, grads_acts.lnf, residual, params.lnfw, acts.lnf_mean, acts.lnf_rstd, B, T, C);
+    CrossEntropySoftmax_Backward(oGradsActs.m_pfLogits, oGradsActs.m_pfLosses, oActs.m_pfProbs, poModel->m_pnTargets, B, T, V, Vp);
+    Matmul_Backward(oGradsActs.m_pfLnf, oGrads.m_pfWte, NULL, oGradsActs.m_pfLogits, oActs.m_pfLnf, oParams.m_pfWte, B, T, C, Vp);
+    float* pfResidual = oActs.m_pfResidual3 + (L - 1) * B * T * C; // last layer's residual
+    float* pfDResidual = oGradsActs.m_pfResidual3 + (L - 1) * B * T * C; // write to last layer's residual
+    LayerNorm_Backward(pfDResidual, oGrads.m_pfLnfw, oGrads.m_pfLnfb, oGradsActs.m_pfLnf, pfResidual, oParams.m_pfLnfw, oActs.m_pfLnfMean, oActs.m_pfLnfRstd, B, T, C);
 
-    for (int l = L-1; l >= 0; l--) {
+    for (int l = L - 1; l >= 0; l--)
+    {
 
-        residual = l == 0 ? acts.encoded : acts.residual3 + (l-1) * B * T * C;
-        dresidual = l == 0 ? grads_acts.encoded : grads_acts.residual3 + (l-1) * B * T * C;
+        pfResidual = l == 0 ? oActs.m_pfEncoded : oActs.m_pfResidual3 + (l - 1) * B * T * C;
+        pfDResidual = l == 0 ? oGradsActs.m_pfEncoded : oGradsActs.m_pfResidual3 + (l - 1) * B * T * C;
 
         // get the pointers of the weights for this layer
-        float* l_ln1w = params.ln1w + l * C;
-        float* l_qkvw = params.qkvw + l * 3*C * C;
-        float* l_attprojw = params.attprojw + l * C * C;
-        float* l_ln2w = params.ln2w + l * C;
-        float* l_fcw = params.fcw + l * 4*C * C;
-        float* l_fcprojw = params.fcprojw + l * C * 4*C;
+        float* pfLn1w = oParams.m_pfLn1w + l * C;
+        float* pfQkvw = oParams.m_pfQkvw + l * 3 * C * C;
+        float* pfAttprojw = oParams.m_pfAttprojw + l * C * C;
+        float* pfLn2w = oParams.m_pfLn2w + l * C;
+        float* pfFcw = oParams.m_pfFcw + l * 4 * C * C;
+        float* pfFcprojw = oParams.m_pfFcprojw + l * C * 4 * C;
         // get the pointers of the gradients of the weights for this layer
-        float* dl_ln1w = grads.ln1w + l * C;
-        float* dl_ln1b = grads.ln1b + l * C;
-        float* dl_qkvw = grads.qkvw + l * 3*C * C;
-        float* dl_qkvb = grads.qkvb + l * 3*C;
-        float* dl_attprojw = grads.attprojw + l * C * C;
-        float* dl_attprojb = grads.attprojb + l * C;
-        float* dl_ln2w = grads.ln2w + l * C;
-        float* dl_ln2b = grads.ln2b + l * C;
-        float* dl_fcw = grads.fcw + l * 4*C * C;
-        float* dl_fcb = grads.fcb + l * 4*C;
-        float* dl_fcprojw = grads.fcprojw + l * C * 4*C;
-        float* dl_fcprojb = grads.fcprojb + l * C;
+        float* pfDLn1w = oGrads.m_pfLn1w + l * C;
+        float* pfDLn1b = oGrads.m_pfLn1b + l * C;
+        float* pfDQkvw = oGrads.m_pfQkvw + l * 3 * C * C;
+        float* pfDQkvb = oGrads.m_pfQkvb + l * 3 * C;
+        float* pfDAttprojw = oGrads.m_pfAttprojw + l * C * C;
+        float* pfDAttprojb = oGrads.m_pfAttprojb + l * C;
+        float* pfDLn2w = oGrads.m_pfLn2w + l * C;
+        float* pfDLn2b = oGrads.m_pfLn2b + l * C;
+        float* pfDFcw = oGrads.m_pfFcw + l * 4 * C * C;
+        float* pfDFcb = oGrads.m_pfFcb + l * 4 * C;
+        float* pfDFcprojw = oGrads.m_pfFcprojw + l * C * 4 * C;
+        float* pfDFcprojb = oGrads.m_pfFcprojb + l * C;
         // get the pointers of the activations for this layer
-        float* l_ln1 = acts.ln1 + l * B * T * C;
-        float* l_ln1_mean = acts.ln1_mean + l * B * T;
-        float* l_ln1_rstd = acts.ln1_rstd + l * B * T;
-        float* l_qkv = acts.qkv + l * B * T * 3*C;
-        float* l_atty = acts.atty + l * B * T * C;
-        float* l_att = acts.att + l * B * NH * T * T;
-        float* l_residual2 = acts.residual2 + l * B * T * C;
-        float* l_ln2 = acts.ln2 + l * B * T * C;
-        float* l_ln2_mean = acts.ln2_mean + l * B * T;
-        float* l_ln2_rstd = acts.ln2_rstd + l * B * T;
-        float* l_fch = acts.fch + l * B * T * 4*C;
-        float* l_fch_gelu = acts.fch_gelu + l * B * T * 4*C;
+        float* pfLn1 = oActs.m_pfLn1 + l * B * T * C;
+        float* pfLn1Mean = oActs.m_pfLn1Mean + l * B * T;
+        float* pfLn1Rstd = oActs.m_pfLn1Rstd + l * B * T;
+        float* pfQkv = oActs.m_pfQkv + l * B * T * 3 * C;
+        float* pfAtty = oActs.m_pfAtty + l * B * T * C;
+        float* pfAtt = oActs.m_pfAtt + l * B * NH * T * T;
+        float* pfResidual2 = oActs.m_pfResidual2 + l * B * T * C;
+        float* pfLn2 = oActs.m_pfLn2 + l * B * T * C;
+        float* pfLn2Mean = oActs.m_pfLn2Mean + l * B * T;
+        float* pfLn2Rstd = oActs.m_pfLn2Rstd + l * B * T;
+        float* pfFch = oActs.m_pfFch + l * B * T * 4 * C;
+        float* pfFchGelu = oActs.m_pfFchGelu + l * B * T * 4 * C;
         // get the pointers of the gradients of the activations for this layer
-        float* dl_ln1 = grads_acts.ln1 + l * B * T * C;
-        float* dl_qkv = grads_acts.qkv + l * B * T * 3*C;
-        float* dl_atty = grads_acts.atty + l * B * T * C;
-        float* dl_preatt = grads_acts.preatt + l * B * NH * T * T;
-        float* dl_att = grads_acts.att + l * B * NH * T * T;
-        float* dl_attproj = grads_acts.attproj + l * B * T * C;
-        float* dl_residual2 = grads_acts.residual2 + l * B * T * C;
-        float* dl_ln2 = grads_acts.ln2 + l * B * T * C;
-        float* dl_fch = grads_acts.fch + l * B * T * 4*C;
-        float* dl_fch_gelu = grads_acts.fch_gelu + l * B * T * 4*C;
-        float* dl_fcproj = grads_acts.fcproj + l * B * T * C;
-        float* dl_residual3 = grads_acts.residual3 + l * B * T * C;
+        float* pfDLn1 = oGradsActs.m_pfLn1 + l * B * T * C;
+        float* pfDQkv = oGradsActs.m_pfQkv + l * B * T * 3 * C;
+        float* pfDAtty = oGradsActs.m_pfAtty + l * B * T * C;
+        float* pfDPreatt = oGradsActs.m_pfPreatt + l * B * NH * T * T;
+        float* pfDAtt = oGradsActs.m_pfAtt + l * B * NH * T * T;
+        float* pfDAttproj = oGradsActs.m_pfAttproj + l * B * T * C;
+        float* pfDResidual2 = oGradsActs.m_pfResidual2 + l * B * T * C;
+        float* pfDLn2 = oGradsActs.m_pfLn2 + l * B * T * C;
+        float* pfDFch = oGradsActs.m_pfFch + l * B * T * 4 * C;
+        float* pfDFchGelu = oGradsActs.m_pfFchGelu + l * B * T * 4 * C;
+        float* pfDFcproj = oGradsActs.m_pfFcproj + l * B * T * C;
+        float* pfDResidual3 = oGradsActs.m_pfResidual3 + l * B * T * C;
 
         // backprop this layer
-        residual_backward(dl_residual2, dl_fcproj, dl_residual3, B*T*C);
-        matmul_backward(dl_fch_gelu, dl_fcprojw, dl_fcprojb, dl_fcproj, l_fch_gelu, l_fcprojw, B, T, 4*C, C);
-        gelu_backward(dl_fch, l_fch, dl_fch_gelu, B*T*4*C);
-        matmul_backward(dl_ln2, dl_fcw, dl_fcb, dl_fch, l_ln2, l_fcw, B, T, C, 4*C);
-        layernorm_backward(dl_residual2, dl_ln2w, dl_ln2b, dl_ln2, l_residual2, l_ln2w, l_ln2_mean, l_ln2_rstd, B, T, C);
-        residual_backward(dresidual, dl_attproj, dl_residual2, B*T*C);
-        matmul_backward(dl_atty, dl_attprojw, dl_attprojb, dl_attproj, l_atty, l_attprojw, B, T, C, C);
-        attention_backward(dl_qkv, dl_preatt, dl_att, dl_atty, l_qkv, l_att, B, T, C, NH);
-        matmul_backward(dl_ln1, dl_qkvw, dl_qkvb, dl_qkv, l_ln1, l_qkvw, B, T, C, 3*C);
-        layernorm_backward(dresidual, dl_ln1w, dl_ln1b, dl_ln1, residual, l_ln1w, l_ln1_mean, l_ln1_rstd, B, T, C);
+        Residual_Backward(pfDResidual2, pfDFcproj, pfDResidual3, B * T * C);
+        Matmul_Backward(pfDFchGelu, pfDFcprojw, pfDFcprojb, pfDFcproj, pfFchGelu, pfFcprojw, B, T, 4 * C, C);
+        Gelu_Backward(pfDFch, pfFch, pfDFchGelu, B * T * 4 * C);
+        Matmul_Backward(pfDLn2, pfDFcw, pfDFcb, pfDFch, pfLn2, pfFcw, B, T, C, 4 * C);
+        LayerNorm_Backward(pfDResidual2, pfDLn2w, pfDLn2b, pfDLn2, pfResidual2, pfLn2w, pfLn2Mean, pfLn2Rstd, B, T, C);
+        Residual_Backward(pfDResidual, pfDAttproj, pfDResidual2, B * T * C);
+        Matmul_Backward(pfDAtty, pfDAttprojw, pfDAttprojb, pfDAttproj, pfAtty, pfAttprojw, B, T, C, C);
+        Attention_Backward(pfDQkv, pfDPreatt, pfDAtt, pfDAtty, pfQkv, pfAtt, B, T, C, NH);
+        Matmul_Backward(pfDLn1, pfDQkvw, pfDQkvb, pfDQkv, pfLn1, pfQkvw, B, T, C, 3 * C);
+        LayerNorm_Backward(pfDResidual, pfDLn1w, pfDLn1b, pfDLn1, pfResidual, pfLn1w, pfLn1Mean, pfLn1Rstd, B, T, C);
     }
-    encoder_backward(grads.wte, grads.wpe, grads_acts.encoded, model->inputs, B, T, C);
+    Encoder_Backward(oGrads.m_pfWte, oGrads.m_pfWpe, oGradsActs.m_pfEncoded, poModel->m_pnInputs, B, T, C);
 }
 
-void gpt2_update(GPT2 *model, float learning_rate, float beta1, float beta2, float eps, float weight_decay, int t) {
+void GPT2_Update(GPT2* poModel,
+                 float fLearningRate,
+                 float fBeta1,
+                 float fBeta2,
+                 float fEps,
+                 float fWeightDecay,
+                 int nT)
+{
     // reference: https://pytorch.org/docs/stable/generated/torch.optim.AdamW.html
 
-    // lazily allocate the memory for m_memory and v_memory
-    if (model->m_memory == NULL) {
-        model->m_memory = (float*)calloc(model->num_parameters, sizeof(float));
-        model->v_memory = (float*)calloc(model->num_parameters, sizeof(float));
+    // lazily allocate the memory for m_pfMMemory and m_pfVMemory
+    if (poModel->m_pfMMemory == NULL)
+    {
+        poModel->m_pfMMemory = (float*)calloc(poModel->m_nNumParameters, sizeof(float));
+        poModel->m_pfVMemory = (float*)calloc(poModel->m_nNumParameters, sizeof(float));
     }
 
-    for (size_t i = 0; i < model->num_parameters; i++) {
-        float param = model->params_memory[i];
-        float grad = model->grads_memory[i];
+    for (size_t i = 0; i < poModel->m_nNumParameters; i++)
+    {
+        float fParam = poModel->m_pfParamsMemory[i];
+        float fGrad = poModel->m_pfGradsMemory[i];
 
         // update the first moment (momentum)
-        float m = beta1 * model->m_memory[i] + (1.0f - beta1) * grad;
+        float fM = fBeta1 * poModel->m_pfMMemory[i] + (1.0f - fBeta1) * fGrad;
         // update the second moment (RMSprop)
-        float v = beta2 * model->v_memory[i] + (1.0f - beta2) * grad * grad;
+        float fV = fBeta2 * poModel->m_pfVMemory[i] + (1.0f - fBeta2) * fGrad * fGrad;
         // bias-correct both moments
-        float m_hat = m / (1.0f - powf(beta1, t));
-        float v_hat = v / (1.0f - powf(beta2, t));
+        float fMHat = fM / (1.0f - powf(fBeta1, nT));
+        float fVHat = fV / (1.0f - powf(fBeta2, nT));
 
         // update
-        model->m_memory[i] = m;
-        model->v_memory[i] = v;
-        model->params_memory[i] -= learning_rate * (m_hat / (sqrtf(v_hat) + eps) + weight_decay * param);
+        poModel->m_pfMMemory[i] = fM;
+        poModel->m_pfVMemory[i] = fV;
+        poModel->m_pfParamsMemory[i] -= fLearningRate * (fMHat / (sqrtf(fVHat) + fEps) + fWeightDecay * fParam);
     }
 }
 
-void gpt2_free(GPT2 *model) {
-    free(model->params_memory);
-    free(model->grads_memory);
-    free(model->m_memory);
-    free(model->v_memory);
-    free(model->acts_memory);
-    free(model->grads_acts_memory);
-    free(model->inputs);
-    free(model->targets);
+void GPT2_Free(GPT2* poModel)
+{
+    free(poModel->m_pfParamsMemory);
+    free(poModel->m_pfGradsMemory);
+    free(poModel->m_pfMMemory);
+    free(poModel->m_pfVMemory);
+    free(poModel->m_pfActsMemory);
+    free(poModel->m_pfGradsActsMemory);
+    free(poModel->m_pnInputs);
+    free(poModel->m_pnTargets);
 }
 
 #ifndef TESTING
@@ -1048,111 +1286,128 @@ void gpt2_free(GPT2 *model) {
 // ----------------------------------------------------------------------------
 // sampler
 
-unsigned int random_u32(uint64_t *state) {
+unsigned int Sampler_nRandomU32(uint64_t* pnState)
+{
     // xorshift rng: https://en.wikipedia.org/wiki/Xorshift#xorshift.2A
-    *state ^= *state >> 12;
-    *state ^= *state << 25;
-    *state ^= *state >> 27;
-    return (*state * 0x2545F4914F6CDD1Dull) >> 32;
+    *pnState ^= *pnState >> 12;
+    *pnState ^= *pnState << 25;
+    *pnState ^= *pnState >> 27;
+    return (*pnState * 0x2545F4914F6CDD1Dull) >> 32;
 }
-float random_f32(uint64_t *state) { // random float32 in [0,1)
-    return (random_u32(state) >> 8) / 16777216.0f;
+float Sampler_fRandomF32(uint64_t* pnState)
+{ // random float32 in [0,1)
+    return (Sampler_nRandomU32(pnState) >> 8) / 16777216.0f;
 }
 
-int sample_mult(float* probabilities, int n, float coin) {
+int Sampler_nSampleMult(float* pfProbabilities,
+                        int nN,
+                        float fCoin)
+{
     // sample index from probabilities (they must sum to 1!)
-    // coin is a random number in [0, 1), usually from random_f32()
-    float cdf = 0.0f;
-    for (int i = 0; i < n; i++) {
-        cdf += probabilities[i];
-        if (coin < cdf) {
+    // coin is a random number in [0, 1), usually from Sampler_fRandomF32()
+    float fCdf = 0.0f;
+    for (int i = 0; i < nN; i++)
+    {
+        fCdf += pfProbabilities[i];
+        if (fCoin < fCdf)
+        {
             return i;
         }
     }
-    return n - 1; // in case of rounding errors
+    return nN - 1; // in case of rounding errors
 }
 
 // ----------------------------------------------------------------------------
 // main training loop
-int main() {
+int main()
+{
 
     // build the GPT-2 model from a checkpoint
-    GPT2 model;
-    gpt2_build_from_checkpoint(&model, "gpt2_124M.bin");
+    GPT2 oModel;
+    GPT2_BuildFromCheckpoint(&oModel, "gpt2_124M.bin");
 
     // build the DataLoaders from tokens files. for now use tiny_shakespeare if available, else tiny_stories
-    const char* tiny_stories_train = "dev/data/tinystories/TinyStories_train.bin";
-    const char* tiny_stories_val = "dev/data/tinystories/TinyStories_val.bin";
-    const char* tiny_shakespeare_train = "dev/data/tinyshakespeare/tiny_shakespeare_train.bin";
-    const char* tiny_shakespeare_val = "dev/data/tinyshakespeare/tiny_shakespeare_val.bin";
-    const char* train_tokens = access(tiny_shakespeare_train, F_OK) != -1 ? tiny_shakespeare_train : tiny_stories_train;
-    const char* val_tokens = access(tiny_shakespeare_val, F_OK) != -1 ? tiny_shakespeare_val : tiny_stories_val;
+    const char* strTinyStoriesTrain = "dev/data/tinystories/TinyStories_train.bin";
+    const char* strTinyStoriesVal = "dev/data/tinystories/TinyStories_val.bin";
+    const char* strTinyShakespeareTrain = "dev/data/tinyshakespeare/tiny_shakespeare_train.bin";
+    const char* strTinyShakespeareVal = "dev/data/tinyshakespeare/tiny_shakespeare_val.bin";
+    const char* strTrainTokens = access(strTinyShakespeareTrain, F_OK) != -1 ? strTinyShakespeareTrain : strTinyStoriesTrain;
+    const char* strValTokens = access(strTinyShakespeareVal, F_OK) != -1 ? strTinyShakespeareVal : strTinyStoriesVal;
     int B = 4; // batch size 4 (i.e. 4 independent token sequences will be trained on)
     int T = 64; // sequence length 64 (i.e. each sequence is 64 tokens long). must be <= maxT, which is 1024 for GPT-2
-    DataLoader train_loader, val_loader;
-    dataloader_init(&train_loader, train_tokens, B, T, 0, 1, 1);
-    dataloader_init(&val_loader, val_tokens, B, T, 0, 1, 0);
-    printf("train dataset num_batches: %zu\n", train_loader.num_tokens / (B*T));
-    printf("val dataset num_batches: %zu\n", val_loader.num_tokens / (B*T));
-    int val_num_batches = 5;
+    DataLoader oTrainLoader, oValLoader;
+    dataloader_init(&oTrainLoader, strTrainTokens, B, T, 0, 1, 1);
+    dataloader_init(&oValLoader, strValTokens, B, T, 0, 1, 0);
+    printf("train dataset num_batches: %zu\n", oTrainLoader.num_tokens / (B * T));
+    printf("val dataset num_batches: %zu\n", oValLoader.num_tokens / (B * T));
+    int nValNumBatches = 5;
 
     // build the Tokenizer
-    Tokenizer tokenizer;
-    tokenizer_init(&tokenizer, "gpt2_tokenizer.bin");
+    Tokenizer oTokenizer;
+    tokenizer_init(&oTokenizer, "gpt2_tokenizer.bin");
 
     // some memory for generating samples from the model
-    uint64_t rng_state = 1337;
-    int* gen_tokens = (int*)mallocCheck(B * T * sizeof(int));
-    const int genT = 64; // number of steps of inference we will do
+    uint64_t nRngState = 1337;
+    int* pnGenTokens = (int*)mallocCheck(B * T * sizeof(int));
+    const int nGenT = 64; // number of steps of inference we will do
 
     // train
-    struct timespec start, end;
-    for (int step = 0; step <= 40; step++) {
+    struct timespec oStart, oEnd;
+    for (int nStep = 0; nStep <= 40; nStep++)
+    {
 
         // once in a while estimate the validation loss
-        if (step % 10 == 0) {
-            float val_loss = 0.0f;
-            dataloader_reset(&val_loader);
-            for (int i = 0; i < val_num_batches; i++) {
-                dataloader_next_batch(&val_loader);
-                gpt2_forward(&model, val_loader.inputs, val_loader.targets, B, T);
-                val_loss += model.mean_loss;
+        if (nStep % 10 == 0)
+        {
+            float fValLoss = 0.0f;
+            dataloader_reset(&oValLoader);
+            for (int i = 0; i < nValNumBatches; i++)
+            {
+                dataloader_next_batch(&oValLoader);
+                GPT2_Forward(&oModel, oValLoader.inputs, oValLoader.targets, B, T);
+                fValLoss += oModel.m_fMeanLoss;
             }
-            val_loss /= val_num_batches;
-            printf("val loss %f\n", val_loss);
+            fValLoss /= nValNumBatches;
+            printf("val loss %f\n", fValLoss);
         }
 
         // once in a while do model inference to print generated text
-        if (step > 0 && step % 20 == 0) {
-            // fill up gen_tokens with the GPT2_EOT, which kicks off the generation
-            for(int i = 0; i < B * T; ++i) {
-                gen_tokens[i] = tokenizer.eot_token;
+        if (nStep > 0 && nStep % 20 == 0)
+        {
+            // fill up pnGenTokens with the GPT2_EOT, which kicks off the generation
+            for (int i = 0; i < B * T; ++i)
+            {
+                pnGenTokens[i] = oTokenizer.eot_token;
             }
             // now sample from the model autoregressively
             printf("generating:\n---\n");
-            for (int t = 1; t < genT; t++) {
+            for (int t = 1; t < nGenT; t++)
+            {
                 // note that inference is very wasteful here because for each token
                 // we re-calculate the forward pass for all of (B,T) positions from scratch
                 // but the inference here is just for sanity checking anyway
                 // and we can maybe optimize a bit more later, with careful tests
-                gpt2_forward(&model, gen_tokens, NULL, B, T);
+                GPT2_Forward(&oModel, pnGenTokens, NULL, B, T);
                 // furthermore, below we're only using b=0 (i.e. the first row) of all B rows
                 // we're in principle running B "inference streams" in parallel here
                 // but only using position 0
                 // get the Vp-dimensional vector probs[0, t-1, :]
-                float* probs = model.acts.probs + (t-1) * model.config.padded_vocab_size;
-                float coin = random_f32(&rng_state);
+                float* pfProbs = oModel.m_oActs.m_pfProbs + (t - 1) * oModel.m_oConfig.m_nPaddedVocabSize;
+                float fCoin = Sampler_fRandomF32(&nRngState);
                 // note we're only sampling from the first V elements, ignoring padding
                 // (the probabilities in the padded region should be zero anyway)
-                int next_token = sample_mult(probs, model.config.vocab_size, coin);
-                gen_tokens[t] = next_token;
+                int nNextToken = Sampler_nSampleMult(pfProbs, oModel.m_oConfig.m_nVocabSize, fCoin);
+                pnGenTokens[t] = nNextToken;
                 // print the generated token, either using the Tokenizer or a fallback
-                if (tokenizer.init_ok) {
-                    const char* token_str = tokenizer_decode(&tokenizer, next_token);
-                    safe_printf(token_str);
-                } else {
+                if (oTokenizer.init_ok)
+                {
+                    const char* strToken = tokenizer_decode(&oTokenizer, nNextToken);
+                    safe_printf(strToken);
+                }
+                else
+                {
                     // fall back to printing the token id
-                    printf("%d ", next_token);
+                    printf("%d ", nNextToken);
                 }
                 fflush(stdout);
             }
@@ -1160,23 +1415,23 @@ int main() {
         }
 
         // do a training step
-        clock_gettime(CLOCK_MONOTONIC, &start);
-        dataloader_next_batch(&train_loader);
-        gpt2_forward(&model, train_loader.inputs, train_loader.targets, B, T);
-        gpt2_zero_grad(&model);
-        gpt2_backward(&model);
-        gpt2_update(&model, 1e-4f, 0.9f, 0.999f, 1e-8f, 0.0f, step+1);
-        clock_gettime(CLOCK_MONOTONIC, &end);
-        double time_elapsed_s = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-        printf("step %d: train loss %f (took %f ms)\n", step, model.mean_loss, time_elapsed_s * 1000);
+        clock_gettime(CLOCK_MONOTONIC, &oStart);
+        dataloader_next_batch(&oTrainLoader);
+        GPT2_Forward(&oModel, oTrainLoader.inputs, oTrainLoader.targets, B, T);
+        GPT2_ZeroGrad(&oModel);
+        GPT2_Backward(&oModel);
+        GPT2_Update(&oModel, 1e-4f, 0.9f, 0.999f, 1e-8f, 0.0f, nStep + 1);
+        clock_gettime(CLOCK_MONOTONIC, &oEnd);
+        double fTimeElapsedS = (oEnd.tv_sec - oStart.tv_sec) + (oEnd.tv_nsec - oStart.tv_nsec) / 1e9;
+        printf("step %d: train loss %f (took %f ms)\n", nStep, oModel.m_fMeanLoss, fTimeElapsedS * 1000);
     }
 
     // free
-    dataloader_free(&train_loader);
-    dataloader_free(&val_loader);
-    tokenizer_free(&tokenizer);
-    gpt2_free(&model);
-    free(gen_tokens);
+    dataloader_free(&oTrainLoader);
+    dataloader_free(&oValLoader);
+    tokenizer_free(&oTokenizer);
+    GPT2_Free(&oModel);
+    free(pnGenTokens);
     return 0;
 }
 #endif
