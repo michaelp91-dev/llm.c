@@ -31,6 +31,8 @@ karpathy/llm.c commit f1e2ace651495b74ae22d45d1723443fd00ecd3a. See NOTES.md.
 #include "llmc/tokenizer.h"
 // defines: dataloader_init, dataloader_reset, dataloader_next_batch, dataloader_free
 #include "llmc/dataloader.h"
+// defines: manual_seed, normal_ (same as torch.manual_seed and torch.normal)
+#include "llmc/rand.h"
 
 // ----------------------------------------------------------------------------
 // all the individual layers' forward and backward passes
@@ -955,6 +957,98 @@ void GPT2_BuildFromCheckpoint(GPT2* poModel, const char* strCheckpointPath)
     poModel->m_fMeanLoss = -1.0f; // -1.0f will designate no loss
 }
 
+// write a freshly (randomly) initialized GPT-2 124M model to a checkpoint file,
+// in the same v3 format that GPT2_BuildFromCheckpoint() reads and train_gpt2.py writes.
+// the init follows gpt_build_from_descriptor() in train_gpt2.cu (GPT-2 / PyTorch schema):
+// weights ~N(0, 0.02), biases 0, layernorm weights 1, and the two projections back into
+// the residual stream (attprojw, fcprojw) ~N(0, 0.02/sqrt(2*L)). seed 42, same draw order.
+void GPT2_CreateFreshCheckpoint(const char* strCheckpointPath)
+{
+    // GPT-2 124M hyperparameters (the "d12" model in train_gpt2.cu)
+    GPT2_Config oConfig;
+    oConfig.m_nMaxSeqLen = 1024;
+    oConfig.m_nVocabSize = 50257;
+    oConfig.m_nPaddedVocabSize = 50304; // padded to a multiple of 128, same as gpt2_124M.bin
+    oConfig.m_nNumLayers = 12;
+    oConfig.m_nNumHeads = 12;
+    oConfig.m_nChannels = 768;
+
+    // sizes of all the parameter tensors, in the order they are stored in the file
+    size_t anParamSizes[c_nNumParameterTensors];
+    GPT2_FillInParameterSizes(anParamSizes, oConfig);
+    size_t nNumParameters = 0;
+    for (size_t i = 0; i < c_nNumParameterTensors; i++)
+    {
+        nNumParameters += anParamSizes[i];
+    }
+
+    // all parameters start at zero (this covers the biases and the padded rows of wte)
+    float* pfParamsMemory = (float*)mallocCheck(nNumParameters * sizeof(float));
+    memset(pfParamsMemory, 0, nNumParameters * sizeof(float));
+
+    mt19937_state oInitRng;
+    manual_seed(&oInitRng, 42);
+    float fResidualScale = 1.0f / sqrtf(2.0f * oConfig.m_nNumLayers);
+    // init the tensors in exactly the order PyTorch does (layer by layer), like train_gpt2.cu
+    size_t L = oConfig.m_nNumLayers;
+    size_t nOffset = 0;
+    for (size_t l = 0; l < L; l++)
+    {
+        nOffset = 0;
+        for (int i = 0; i < c_nNumParameterTensors; i++)
+        {
+            // the layernorm weights (ln1w, ln2w, lnfw) are all initialized to 1, once
+            if (l == 0 && (i == 2 || i == 8 || i == 14))
+            {
+                for (size_t j = 0; j < anParamSizes[i]; j++)
+                {
+                    pfParamsMemory[nOffset + j] = 1.0f;
+                }
+            }
+            // weight tensors: wte and wpe once, then qkvw, attprojw, fcw, fcprojw for layer l
+            if ((l == 0 && (i == 0 || i == 1)) || i == 4 || i == 6 || i == 10 || i == 12)
+            {
+                size_t nCount = anParamSizes[i];
+                size_t nLayerOffset = 0;
+                if (i == 0)
+                {
+                    // wte: only init the V real rows, the padded rows up to Vp stay zero
+                    nCount = oConfig.m_nVocabSize * oConfig.m_nChannels;
+                }
+                if (i == 4 || i == 6 || i == 10 || i == 12)
+                {
+                    // per-layer weight tensor, we only init the slice for layer l
+                    assert(nCount % L == 0);
+                    nCount = nCount / L;
+                    nLayerOffset = l * nCount;
+                }
+                // in GPT-2, the projections back into the residual stream are scaled by 1/sqrt(2*L)
+                float fScale = (i == 6 || i == 12) ? 0.02f * fResidualScale : 0.02f;
+                normal_(pfParamsMemory + nOffset + nLayerOffset, nCount, 0.0f, fScale, &oInitRng);
+            }
+            nOffset += anParamSizes[i];
+        }
+    }
+
+    // write the header (256 ints) and then all the parameters as float32
+    printf("Writing fresh model to %s\n", strCheckpointPath);
+    FILE* poModelFile = fopenCheck(strCheckpointPath, "wb");
+    int anModelHeader[256];
+    memset(anModelHeader, 0, sizeof(anModelHeader));
+    anModelHeader[0] = 20240326; // magic number
+    anModelHeader[1] = 3;        // version 3 = float32 weights, padded vocab
+    anModelHeader[2] = oConfig.m_nMaxSeqLen;
+    anModelHeader[3] = oConfig.m_nVocabSize;
+    anModelHeader[4] = oConfig.m_nNumLayers;
+    anModelHeader[5] = oConfig.m_nNumHeads;
+    anModelHeader[6] = oConfig.m_nChannels;
+    anModelHeader[7] = oConfig.m_nPaddedVocabSize;
+    fwriteCheck(anModelHeader, sizeof(int), 256, poModelFile);
+    fwriteCheck(pfParamsMemory, sizeof(float), nNumParameters, poModelFile);
+    fcloseCheck(poModelFile);
+    free(pfParamsMemory);
+}
+
 void GPT2_Forward(GPT2* poModel,
                   int* pnInputs,
                   int* pnTargets,
@@ -1319,12 +1413,35 @@ int Sampler_nSampleMult(float* pfProbabilities,
 
 // ----------------------------------------------------------------------------
 // main training loop
-int main()
+int main(int nArgc,
+         char* astrArgv[])
 {
+
+    // pick the starting model: --model=gpt2 (default) loads the pretrained gpt2_124M.bin,
+    // --model=fresh writes a randomly initialized GPT-2 124M to gpt2_124M_fresh.bin and starts from that
+    const char* strModelPath = "gpt2_124M.bin";
+    for (int i = 1; i < nArgc; i++)
+    {
+        if (strcmp(astrArgv[i], "--model=gpt2") == 0)
+        {
+            strModelPath = "gpt2_124M.bin";
+        }
+        else if (strcmp(astrArgv[i], "--model=fresh") == 0)
+        {
+            strModelPath = "gpt2_124M_fresh.bin";
+            GPT2_CreateFreshCheckpoint(strModelPath);
+        }
+        else
+        {
+            printf("Unknown argument: %s\n", astrArgv[i]);
+            printf("Usage: %s [--model=gpt2|--model=fresh]\n", astrArgv[0]);
+            exit(1);
+        }
+    }
 
     // build the GPT-2 model from a checkpoint
     GPT2 oModel;
-    GPT2_BuildFromCheckpoint(&oModel, "gpt2_124M.bin");
+    GPT2_BuildFromCheckpoint(&oModel, strModelPath);
 
     // build the DataLoaders from tokens files. for now use tiny_shakespeare if available, else tiny_stories
     const char* strTinyStoriesTrain = "dev/data/tinystories/TinyStories_train.bin";
