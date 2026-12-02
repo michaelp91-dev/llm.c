@@ -1,0 +1,478 @@
+train_gpt2_mini.c guide
+=======================
+
+This is a plain-English walk through train_gpt2_mini.c, in the same
+order as the source file. For each constant group, struct, and
+function you will find its name and a short explanation of what it
+does. After that is a walk through main and the training loop.
+
+The names here match the code exactly. You can keep this file open
+next to the .c file.
+
+What this program is
+--------------------
+train_gpt2_mini.c is a tiny teaching version of train_gpt2.c. It is
+still a GPT-2-style model, just much smaller and easier to read:
+
+- 2 transformer layers, 32 numbers per token, 4 attention heads
+- one token per character (the vocabulary is just the characters in
+  the text)
+- a few KB of built-in training text, or a text file you pass in
+- one sequence at a time, plain loops, no OpenMP, no checkpoint
+  files, no separate data files
+
+Build and run (needs only a C compiler and the math library):
+
+    gcc -O2 train_gpt2_mini.c -o train_gpt2_mini -lm
+    ./train_gpt2_mini
+    ./train_gpt2_mini mytext.txt
+
+The second command trains on the built-in story. The third trains on
+your own text instead, using only the first 20 KB of the file.
+
+Name prefixes in the code
+-------------------------
+f means float, n means integer or count, a means array, p means
+pointer (so pf is float*, pn is int*). o means a struct object.
+m_ is a field inside a struct. c_ is a constant. Function names
+look like Thing_Action. A leading D means "gradient of": how much
+the loss would change if that number changed a little.
+
+
+Settings (#define constants)
+----------------------------
+These are fixed at compile time so the arrays later in the file can
+have real, known sizes.
+
+c_nNumLayers (2)
+    How many transformer layers (blocks) are stacked.
+
+c_nChannels (32)
+    How many numbers describe one token. This is the embedding size.
+
+c_nNumHeads (4)
+    How many attention heads each layer has.
+
+c_nHeadSize (c_nChannels / c_nNumHeads, so 8)
+    How many numbers each attention head works with.
+
+c_nSeqLen (32)
+    How many tokens the model sees at once. This is its memory, also
+    called the context or the snippet length.
+
+c_nMaxVocab (128)
+    Room in the arrays for up to 128 different characters. The real
+    vocabulary is usually smaller (whatever characters appear in the
+    text).
+
+c_nBatchSize (4)
+    How many random snippets are used in one training step. The
+    gradients from those snippets are averaged.
+
+c_nNumSteps (3000)
+    How many training steps to run.
+
+c_fLearningRate (3e-3f)
+    The starting step size for AdamW. During training it is slowly
+    lowered to 10% of this value by the last step.
+
+c_nMaxTextBytes (20000)
+    If you pass a text file, only this many bytes are read.
+
+
+Built-in training text
+----------------------
+static const char* c_strBuiltInText
+
+The short made-up story the program trains on if you do not pass a
+file. It repeats names and phrases on purpose so a tiny model has a
+chance to learn them.
+
+
+Structs
+-------
+
+typedef struct Tokenizer
+
+The simplest possible tokenizer: each different character gets its
+own id. m_nVocabSize is how many different characters were found.
+m_acCharOfId turns an id back into a character. m_anIdOfChar turns
+a character into an id, or -1 if that character has not been seen
+yet.
+
+typedef struct Parameters
+
+Every number training is allowed to change, also called the weights.
+There is a row of c_nChannels numbers for each token
+(m_afTokenEmbed, also re-used as the output layer) and a row for
+each position in a snippet (m_afPosEmbed). Each layer has layer-norm
+scales and shifts, a query-key-value matrix, an attention projection,
+and an MLP that expands to 4 * c_nChannels and shrinks back. There
+is also a final layer norm (m_afFinalLnWeight and m_afFinalLnBias).
+
+typedef struct Activations
+
+Every intermediate result from one forward pass over one snippet of
+c_nSeqLen tokens. The backward pass needs all of these, so they are
+kept. The same struct type is also used to hold the gradients of
+those activations. The main "stream" is m_afResidual: slot [0] is
+the embeddings, and slot [l+1] is the stream after layer l. At the
+end, m_afLogits holds a raw score for every possible next character,
+and m_afProbs holds those scores turned into probabilities.
+
+typedef struct Model
+
+The whole model in one place. m_nVocabSize is the real vocabulary
+size (the arrays themselves are sized for c_nMaxVocab). m_oParams
+holds the weights. m_oGrads holds how the loss changes with each
+weight. m_oAdamMomentum and m_oAdamVariance are AdamW's running
+memory of the gradients. m_oActs and m_oGradsActs hold the forward
+results and their gradients. m_fMeanLoss is the loss of the most
+recent forward pass, or -1 if no targets were given.
+
+
+Functions
+---------
+
+int* Tokenizer_Build(Tokenizer* poTokenizer, const char* strText, int* pnNumTokens)
+
+Looks at the text, collects its characters in the order they first
+appear, and gives each one an id. It returns a newly allocated array
+of those token ids (the caller must free it) and writes the length
+into *pnNumTokens. It exits with an error if the text has more than
+c_nMaxVocab different characters.
+
+
+Random numbers
+--------------
+The program uses its own generator so it gives the same result on
+every machine.
+
+static uint64_t s_nRngState
+
+The generator's current state. It starts at 1337.
+
+float Random_fUniform(void)
+
+A tiny, fast xorshift generator. Each call updates s_nRngState and
+returns a float in the half-open range [0, 1).
+
+float Random_fNormal(void)
+
+A bell-curve random number with mean 0 and spread 1, made from two
+uniform numbers using the Box-Muller method. Model_Init uses this to
+set the starting weights.
+
+
+Layer functions
+---------------
+Each layer has a _Forward (inputs to outputs) and a _Backward
+(gradient of the outputs to gradient of the inputs and weights).
+Backward functions ADD into the gradients (they use +=), so the
+caller must start from zeroed memory. The "inp" and "out" arrays
+are arranged as T rows, one per token position, where T is
+c_nSeqLen.
+
+void Linear_Forward(float* pfOut, const float* pfInp, const float* pfWeight, const float* pfBias, int nIn, int nOut)
+
+A matrix multiply, also called a linear layer. For each token
+position, every output number is a weighted sum of all the input
+numbers, plus a bias (or 0 if pfBias is NULL). pfInp has shape
+(T, nIn), pfWeight has shape (nOut, nIn), and pfOut has shape
+(T, nOut).
+
+void Linear_Backward(float* pfDInp, float* pfDWeight, float* pfDBias, const float* pfDOut, const float* pfInp, const float* pfWeight, int nIn, int nOut)
+
+The backward pass of the linear layer. It adds into pfDInp,
+pfDWeight, and pfDBias (if pfDBias is not NULL) how much the loss
+cares about each input, weight, and bias, given how much it cares
+about each output.
+
+void LayerNorm_Forward(float* pfOut, float* pfMean, float* pfRstd, const float* pfInp, const float* pfWeight, const float* pfBias)
+
+For each token, this shifts and scales that token's C numbers to
+mean 0 and spread 1, then applies a learned scale (pfWeight) and
+shift (pfBias). That keeps the numbers well-behaved as they move
+through the network. The mean and rstd (1 / standard deviation) are
+saved so the backward pass can use them.
+
+void LayerNorm_Backward(float* pfDInp, float* pfDWeight, float* pfDBias, const float* pfDOut, const float* pfInp, const float* pfWeight, const float* pfMean, const float* pfRstd)
+
+The backward pass of layer norm. It adds into the input, scale, and
+shift gradients, using the mean and rstd that were saved during the
+forward pass.
+
+void Attention_Forward(float* pfOut, float* pfAttProbs, const float* pfInp)
+
+Lets each token look back at earlier tokens (and itself) and mix in
+what they know. pfInp is (T, 3C): for every token, a query ("what
+am I looking for?"), a key ("what do I contain?"), and a value
+("what do I hand over?"), C numbers each, split into c_nNumHeads
+heads of c_nHeadSize numbers. For one head and one token, the score
+is the query dotted with each earlier-or-same key, softmax turns
+those scores into percentages (written into pfAttProbs), and the
+output is the percentage-weighted mix of the values. A token can
+never look at later tokens (the causal mask): the loops only go
+through nKeyPos <= nPos. Scores are divided by sqrt(c_nHeadSize)
+so they do not get too big.
+
+void Attention_Backward(float* pfDInp, const float* pfDOut, const float* pfInp, const float* pfAttProbs)
+
+The backward pass of attention. It undoes the weighted mix of
+values, then the softmax, then the query-dot-key scores, and adds
+the resulting gradients into the query, key, and value parts of
+pfDInp.
+
+void Gelu_Forward(float* pfOut, const float* pfInp, int nCount)
+
+A smooth bend applied to every number in the MLP. Without a bend
+like this, stacking layers would be no better than one big matrix
+multiply. nCount is how many numbers to process.
+
+void Gelu_Backward(float* pfDInp, const float* pfInp, const float* pfDOut, int nCount)
+
+The backward pass of GELU. For each number it computes the slope of
+the GELU curve at that input and adds slope * pfDOut into pfDInp.
+
+void Residual_Forward(float* pfOut, const float* pfInp1, const float* pfInp2, int nCount)
+
+Adds two arrays, element by element: pfOut = pfInp1 + pfInp2. Each
+block adds its result to the stream instead of replacing it, so the
+original information always has a clean path through the network.
+
+void Residual_Backward(float* pfDInp1, float* pfDInp2, const float* pfDOut, int nCount)
+
+The backward pass of an addition: the gradient is copied to both
+inputs. It adds pfDOut into both pfDInp1 and pfDInp2.
+
+void Softmax_Forward(float* pfProbs, const float* pfLogits, int nVocabSize)
+
+Turns the model's raw scores (logits) for every possible next
+character into probabilities that are positive and add up to 1.
+Only the first nVocabSize scores are real; the leftover room in the
+c_nMaxVocab-sized arrays is ignored. Subtracting the biggest logit
+before exp() keeps the math numerically safe without changing the
+answer.
+
+float CrossEntropy_fMeanLoss(const float* pfProbs, const int* pnTargets)
+
+How surprised the model was by the character that really came next.
+The loss at one position is -log(the probability the model gave to
+the right character). A perfect guess gives 0. This returns the
+average loss over the T positions in the snippet.
+
+void CrossEntropySoftmax_Backward(float* pfDLogits, const float* pfProbs, const int* pnTargets, int nVocabSize, float fScale)
+
+The gradient of softmax and cross-entropy treated as one step. For
+the right character the gradient is (probability - 1); for all the
+others it is just the probability. fScale is 1 / (the number of
+positions averaged into the loss), so this matches the mean loss.
+
+
+Model functions
+---------------
+
+void Model_Init(Model* poModel, int nVocabSize)
+
+Gives every weight its starting value. First it zeros the whole
+Model and fills the parameter arrays with small random numbers
+(0.02 * Random_fNormal()). Then it overrides the usual special
+cases: layer-norm scales start at 1 and shifts at 0, and biases
+start at 0. The two projections that write back into the residual
+stream (m_afAttProjWeight and m_afFcProjWeight) are started a bit
+smaller, so a stack of layers does not begin too loud. That is the
+same recipe GPT-2 uses.
+
+float Model_Forward(Model* poModel, const int* pnInputs, const int* pnTargets)
+
+Pushes one snippet of T token ids through the whole model. After it
+returns, m_oActs.m_afProbs[t] holds, for every position t, the
+model's probability for each possible next token.
+
+The first stream is token embedding plus position embedding. Each
+layer is: layer norm, attention, add that back to the stream, layer
+norm, MLP (expand, GELU, shrink), add that back to the stream. Then
+comes one last layer norm, a multiply by the token embedding table
+(re-used as the output layer, like GPT-2), and softmax.
+
+If pnTargets (the true next tokens) is not NULL, the mean
+cross-entropy loss is computed, stored in m_fMeanLoss, and returned.
+If pnTargets is NULL, m_fMeanLoss is set to -1 and that is returned.
+Sampling uses the NULL path, because there is no "right" next token
+yet.
+
+void Model_Backward(Model* poModel, const int* pnInputs, const int* pnTargets, float fLossScale)
+
+Goes through the model in reverse and adds into m_oGrads how much
+the loss would change if each weight changed a little. fLossScale is
+the weight of this snippet in the final average (1 / the number of
+snippets in the batch). Activation gradients are zeroed for every
+snippet, then the code undoes the output layers, then each layer
+last-to-first (MLP block, then attention block), and finally the
+encoder: the gradient of the first stream is added into the token
+and position embedding rows that were actually used.
+
+void Model_AdamWUpdate(Model* poModel, float fLearningRate, float fBeta1, float fBeta2, float fEps, float fWeightDecay, int nTimeStep)
+
+Nudges every weight a little in the direction that lowers the loss.
+It treats each Parameters struct as one long list of floats. AdamW
+keeps a running average of the gradient (momentum) and of the
+squared gradient, which gives each weight its own sensible step
+size. Weight decay slowly pulls weights toward zero. nTimeStep
+counts from 1 and is used to correct the averages, which start at
+zero.
+
+void Model_Sample(Model* poModel, const Tokenizer* poTokenizer, int nStartToken, int nNumNewTokens)
+
+Writes new text. It starts from one token, asks the model for the
+probabilities of the next one, picks one at random (likely ones more
+often), prints that character, adds it to the context, and repeats
+for nNumNewTokens characters. The model always reads exactly
+c_nSeqLen tokens, so once the window is full it slides one token to
+the left. Positions after the filled part hold zeros, but they
+cannot influence earlier positions because of the causal mask.
+
+
+Program helpers and main
+------------------------
+
+static void PickSnippet(const int* pnTokens, int nFirstStart, int nNumStarts, int* pnInputs, int* pnTargets)
+
+Picks a random snippet from the token array. nFirstStart is the
+first legal starting index, and nNumStarts is how many legal starts
+there are. pnInputs gets T tokens, and pnTargets gets the same
+tokens shifted by one, so for every position the target is "the
+token that comes next."
+
+int main(int nArgc, char* astrArgv[])
+
+The program itself. It loads the text, builds the tokenizer, makes
+the model, trains for c_nNumSteps steps, checks a held-out piece of
+text, then lets the model write some characters. The step-by-step
+walk is in the next section.
+
+
+How main and the training loop work
+===================================
+
+1. Load the text
+----------------
+main starts by pointing strText at c_strBuiltInText. If you passed a
+filename on the command line (nArgc > 1), it opens that file, reads
+up to c_nMaxTextBytes bytes into acFileText, and uses that instead.
+If the file cannot be opened, it prints an error and exits.
+
+2. Tokenizer setup and the train / test split
+---------------------------------------------
+Tokenizer_Build walks the text, assigns an id to each new character,
+and returns pnTokens, an array of those ids, one per character.
+nNumTokens is the length of that array, which is also the number of
+characters.
+
+The first 90% of the tokens (nNumTrain = nNumTokens * 9 / 10) is
+used for training. The last 10% is held out for validation, so the
+model is later checked on text it did not train on. If either piece
+is too short to hold a snippet plus the shifted target (less than
+c_nSeqLen + 2 characters), the program prints an error and exits.
+It then prints how many characters were in the text and how many
+different characters are in the vocabulary.
+
+3. Model init
+-------------
+The Model is declared static (it is large, so it is kept off the
+stack). Model_Init fills it with the starting weights and stores
+the real vocabulary size. main then prints the model shape
+(c_nNumLayers, c_nChannels, c_nNumHeads) and the parameter count,
+which is sizeof(Parameters) / sizeof(float). That count includes
+the unused embedding rows up to c_nMaxVocab. It also prints what
+the loss would be if the model knew nothing, which is ln(vocab
+size): a blind guess among that many characters.
+
+4. The training loop
+--------------------
+Each training step does the same four things: pick a few snippets,
+run a forward pass and measure the loss, run a backward pass, and
+let AdamW update the weights.
+
+The outer loop runs nStep from 0 to c_nNumSteps - 1 (3000 steps).
+
+First the learning rate is lowered as training goes on:
+
+    fLearningRate = c_fLearningRate * (1.0f - 0.9f * nStep / c_nNumSteps)
+
+So it starts at c_fLearningRate and ends at 10% of that value. Then
+m_oGrads is set to all zeros, because the backward pass adds into
+it, and a running batch loss fBatchLoss starts at 0.
+
+The inner loop runs nSnippet from 0 to c_nBatchSize - 1 (4 snippets).
+For each snippet:
+
+- PickSnippet pulls a random window from the training tokens only
+  (starts between 0 and nNumTrain - c_nSeqLen - 1). anInputs is the
+  window of T characters. anTargets is that same window shifted one
+  character to the right, so the job at each position is "guess the
+  next character."
+
+- Model_Forward runs the snippet through the model:
+    - token embedding + position embedding become the first stream
+    - each of the 2 layers does: layer norm, make query/key/value,
+      attention, project the heads back together, add to the stream,
+      layer norm, MLP (expand, GELU, shrink), add to the stream
+    - a final layer norm, then the token embedding table is used
+      again to produce a raw score (logit) for every possible next
+      character
+    - Softmax_Forward turns those scores into probabilities
+    - CrossEntropy_fMeanLoss measures how wrong the guesses were
+  The mean loss of this snippet is added into fBatchLoss, divided
+  by c_nBatchSize so fBatchLoss is the average over the 4 snippets.
+
+- Model_Backward goes through those same steps in reverse. It starts
+  from the loss (CrossEntropySoftmax_Backward, with fLossScale =
+  1.0f / c_nBatchSize so this snippet is averaged with the others)
+  and ends at the embeddings. After all 4 snippets, m_oGrads holds
+  the average of how each weight affected the loss.
+
+After the 4 snippets, Model_AdamWUpdate nudges every weight using
+that averaged gradient, the current fLearningRate, and AdamW's
+usual settings in this file: fBeta1 = 0.9, fBeta2 = 0.95,
+fEps = 1e-8, fWeightDecay = 0.01. nTimeStep is nStep + 1, so it
+counts from 1.
+
+Every 100 steps, and also on the last step, main prints the train
+loss for that batch (fBatchLoss). If training is working, that
+number should drift downward from around ln(vocab size) toward
+something smaller.
+
+5. Validation loss
+------------------
+After training, the program measures the loss on text the model
+never trained on. It does not update any weights here.
+
+It picks 20 snippets (nNumValSnippets) from the held-out tail of
+the tokens, starting at nNumTrain. For each snippet it only calls
+Model_Forward, then averages those 20 losses into fValLoss and
+prints it. If this number is close to the train loss, the model
+is generalizing a bit, not only memorizing the training windows.
+On a story this short and repetitive, some memorization is normal.
+
+6. Sampling
+-----------
+Finally the program prints a divider, then calls Model_Sample with
+the first token of the text (pnTokens[0]) and asks for 400 new
+characters. The model writes one character at a time by sampling
+from its own probabilities, and those characters are printed as
+they go. Another divider is printed at the end.
+
+Then pnTokens is freed and main returns 0.
+
+
+A tiny picture of one training step
+-----------------------------------
+text characters
+    -> Tokenizer_Build gives token ids
+    -> PickSnippet gives anInputs and anTargets
+    -> Model_Forward guesses the next character at every position
+    -> CrossEntropy_fMeanLoss says how wrong those guesses were
+    -> Model_Backward figures out which weights were responsible
+    -> Model_AdamWUpdate nudges those weights a little
+    -> repeat
